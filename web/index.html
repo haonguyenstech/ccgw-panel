@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CCGW Panel</title>
+<link rel="stylesheet" href="style.css">
+<script src="i18n.js"></script>
+</head>
+<body>
+<div class="splash" id="splash" role="status" data-tauri-drag-region>
+  <div class="splash-mark" aria-hidden="true"><svg class="logo" viewBox="0 0 24 24"><path class="c1" pathLength="1" d="M16.4 5.4A8.4 8.4 0 1 0 16.4 18.6"/><path class="c2" pathLength="1" d="M13.9 8.9A4.2 4.2 0 1 0 13.9 15.1"/><path class="route" pathLength="1" d="M11.4 12H19"/><circle class="end" cx="20.4" cy="12" r="1.500"/></svg></div>
+  <div class="splash-name">ccgw</div>
+  <div class="splash-bar" aria-hidden="true"><i></i></div>
+  <div class="splash-text">Đang kết nối ccgw…</div>
+</div>
+
+<div class="app">
+  <aside class="side">
+    <div class="drag" data-tauri-drag-region></div>
+    <div class="brand" data-tauri-drag-region>
+      <span class="mark" aria-hidden="true"><svg class="logo" viewBox="0 0 24 24"><path class="c1" pathLength="1" d="M16.4 5.4A8.4 8.4 0 1 0 16.4 18.6"/><path class="c2" pathLength="1" d="M13.9 8.9A4.2 4.2 0 1 0 13.9 15.1"/><path class="route" pathLength="1" d="M11.4 12H19"/><circle class="end" cx="20.4" cy="12" r="1.500"/></svg></span>
+      <span class="brand-text" data-tauri-drag-region><span class="brand-name" data-tauri-drag-region>ccgw</span><span class="brand-sub" data-tauri-drag-region>Bảng điều khiển</span></span>
+    </div>
+    <div class="seg scope" id="scope" role="radiogroup" aria-label="Bản Claude Desktop">
+      <button data-scope="gateway" role="radio"><i class="sd"></i>Gateway</button>
+      <button data-scope="official" role="radio"><i class="sd"></i>Official</button>
+    </div>
+    <nav class="nav" aria-label="Mục">
+      <button data-page="overview" class="on"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>Tổng quan<kbd></kbd></button>
+      <button data-page="provider"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>Key và model<kbd></kbd></button>
+      <button data-page="account"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c1-3.4 3.7-5 7-5s6 1.6 7 5"/></svg>Tài khoản<kbd></kbd></button>
+      <button data-page="connectors" hidden><svg viewBox="0 0 24 24"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0V7zM12 16v5"/></svg>Connectors<kbd></kbd></button>
+      <button data-page="playground"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H11l-4 4v-4H4z"/><path d="M8.5 10.5h.01M12 10.5h.01M15.5 10.5h.01"/></svg>Playground<kbd></kbd></button>
+      <button data-page="usage"><svg viewBox="0 0 24 24"><path d="M4 20h16M6.500 16.500v-5M12 16.500v-11M17.500 16.500v-8"/></svg>Thống kê<kbd></kbd></button>
+      <button data-page="logs"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8.5 8.5h7M8.5 12h7M8.5 15.5h4"/></svg>Nhật ký<kbd></kbd></button>
+    </nav>
+    <div class="side-foot">
+      <div class="status">
+        <div class="pill" id="pill"><span class="dot"></span><span class="pill-text">Đang kiểm tra…</span></div>
+        <div class="side-meta" id="sideMeta"></div>
+      </div>
+      <div class="prefs">
+        <div class="seg mini" id="themeSeg" role="radiogroup" aria-label="Giao diện">
+          <button data-theme-pref="system" role="radio" title="Theo hệ thống" aria-label="Theo hệ thống"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.500V20"/></svg></button>
+          <button data-theme-pref="light" role="radio" title="Sáng" aria-label="Sáng"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v1.500M12 19.500V21M3 12h1.500M19.500 12H21M5.600 5.600l1.100 1.100M17.300 17.300l1.100 1.100M5.600 18.400l1.100-1.100M17.300 6.700l1.100-1.100"/></svg></button>
+          <button data-theme-pref="dark" role="radio" title="Tối" aria-label="Tối"><svg viewBox="0 0 24 24"><path d="M20 14.500A8.500 8.500 0 0 1 9.500 4a8.500 8.500 0 1 0 10.500 10.500z"/></svg></button>
+        </div>
+        <div class="seg mini" id="langSeg" role="radiogroup" aria-label="Ngôn ngữ">
+          <button data-lang="vi" role="radio" title="Tiếng Việt">VI</button>
+          <button data-lang="en" role="radio" title="English">EN</button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="top" data-tauri-drag-region>
+      <div data-tauri-drag-region>
+        <h1 id="title" data-tauri-drag-region>Tổng quan</h1>
+        <p id="subtitle" class="sub" data-tauri-drag-region>Trạng thái ccgw và đường đi của bản Gateway</p>
+      </div>
+      <button class="icon-btn" id="refresh" title="Làm mới" aria-label="Làm mới"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
+    </header>
+
+    <div class="scroll">
+      <!-- ============ overview ============ -->
+      <section class="page on" id="page-overview">
+        <div class="card heroes">
+        <div class="hero">
+          <div class="hero-state">
+            <span class="ring" id="heroRing"><span></span></span>
+            <div>
+              <div class="hero-title" id="heroTitle">Đang kiểm tra…</div>
+              <div class="hero-meta" id="heroMeta">&nbsp;</div>
+            </div>
+          </div>
+          <div class="hero-actions" id="heroActions"></div>
+        </div>
+        <div class="hero" data-for="gateway">
+          <div class="hero-state">
+            <span class="ring" id="deskRing"></span>
+            <div><div class="hero-title" id="deskTitle">Đang kiểm tra…</div><div class="hero-meta" id="deskMeta">&nbsp;</div></div>
+          </div>
+          <div class="hero-actions" id="deskActions"></div>
+        </div>
+        </div>
+
+        <div class="card map-card">
+          <div class="card-head">
+            <h2>Sơ đồ kết nối</h2>
+            <div class="legend" aria-hidden="true">
+              <span><i class="lg live"></i>đang kết nối</span>
+              <span><i class="lg idle"></i>chưa kết nối</span>
+              <span><i class="lg broken"></i>bị ngắt</span>
+            </div>
+          </div>
+          <div class="map" id="map"><div class="skel" aria-hidden="true"></div></div>
+        </div>
+
+        <div class="card" data-for="gateway" id="auto">
+          <div class="auto-head">
+            <div><h2 id="autoLabel">Tự chuyển nguồn khi lỗi</h2>
+              <p class="hint">Khi nguồn chính hết hạn mức, hết tiền, mất đăng nhập hoặc không phản hồi, nguồn kế tiếp trả lời thay. ccgw tự quay lại nguồn chính khi nó chạy lại.</p></div>
+            <input type="checkbox" class="switch big" id="autoOn" role="switch" aria-labelledby="autoLabel">
+          </div>
+          <div id="autoBody"></div>
+        </div>
+
+        <div class="card" data-for="gateway">
+          <div class="card-head"><h2>Cài đặt Gateway trong Claude</h2></div>
+          <div class="apply">
+            <span class="ring" id="applyRing"></span>
+            <div class="apply-text"><div class="apply-title" id="applyTitle"></div><div class="apply-meta" id="applyMeta"></div></div>
+            <button class="primary" id="applyBtn"></button>
+          </div>
+          <details class="manual"><summary>Xem thông số để tự nhập</summary>
+            <p class="hint">Claude Desktop → Settings → Configure third-party inference</p>
+          <div class="rows">
+            <div class="row"><span class="k">Connection</span><span class="v">Gateway</span></div>
+            <div class="row"><span class="k">Base URL</span><code class="v mono" id="cUrl">–</code><button class="ghost sm" data-copy="url">Sao chép</button></div>
+            <div class="row"><span class="k">API key</span><code class="v mono" id="cKey">–</code>
+              <button class="ghost sm icon-only" id="revealKey" data-eye="gateway"></button>
+              <button class="ghost sm" data-copy="key">Sao chép</button></div>
+            <div class="row"><span class="k">Auth scheme</span><code class="v mono">bearer</code></div>
+          </div>
+          </details>
+        </div>
+
+        <div class="card" data-for="gateway">
+          <div class="card-head"><h2>Lấy dữ liệu từ bản Official</h2><span class="hint mac-only">Cần bấm Allow ở hộp thoại Keychain</span></div>
+          <div class="tiles">
+            <button class="tile" data-run="sync" data-confirm="Chép chat, project và skill mới từ bản Official sang bản Gateway?"><strong>Đồng bộ từ claude.ai</strong><span>Chép chat, project và skill về bản Gateway để làm tiếp</span></button>
+          </div>
+        </div>
+        <div class="card" data-for="official">
+          <div class="card-head"><h2>Nhận việc từ bản Gateway</h2><span class="hint mac-only">Cần bấm Allow ở hộp thoại Keychain</span></div>
+          <div class="tiles">
+            <button class="tile" data-run="handoff" data-confirm="Gửi ghi chú bàn giao và phần làm tiếp về project trên claude.ai?"><strong>Handoff về claude.ai</strong><span>Gửi ghi chú và phần đã làm thêm ở bản Gateway về project claude.ai</span></button>
+          </div>
+        </div>
+
+        <div class="stats" data-for="gateway">
+          <div class="stat card"><span class="stat-label">Hội thoại</span><span class="stat-value" id="stSessions">–</span></div>
+          <button class="stat card" data-page-link="usage"><span class="stat-label">Token hôm nay</span><span class="stat-value" id="stToday">–</span></button>
+          <div class="stat card"><span class="stat-label">Nhà cung cấp</span><span class="stat-value small" id="stProvider">–</span></div>
+          <div class="stat card"><span class="stat-label">Cổng</span><span class="stat-value" id="stPort">–</span></div>
+        </div>
+
+        <div class="card" data-for="official">
+          <div class="card-head"><h2>Bản Official khác gì bản Gateway?</h2></div>
+          <div class="rows facts">
+            <div class="row"><span class="k">Đường đi</span><span class="v">Thẳng tới claude.ai, không qua ccgw. Tắt ccgw vẫn chat được.</span></div>
+            <div class="row"><span class="k">Chi phí</span><span class="v">Dùng hạn mức gói claude.ai của bạn, không tốn API key.</span></div>
+            <div class="row"><span class="k">Nơi lưu chat</span><span class="v">Trên claude.ai. Bản Gateway lưu chat riêng trên máy này.</span></div>
+          </div>
+        </div>
+
+        <div class="tool-row" data-for="gateway">
+          <button class="ghost" id="rotateKey">Đổi API key</button>
+          <button class="ghost" id="checkUpdate">Kiểm tra cập nhật</button>
+          <button class="ghost" id="openConfig">Mở thư mục cấu hình</button>
+          <span class="grow"></span>
+          <span class="hint" id="cliInfo"></span>
+        </div>
+      </section>
+
+      <!-- ============ provider ============ -->
+      <section class="page" id="page-provider">
+        <div class="card">
+          <div class="card-head"><h2>API key</h2><span class="hint">Chỉ lưu trên máy này</span></div>
+          <div class="key-rows" id="keyRows"></div>
+          <p class="hint key-foot">Kiểm tra Anthropic và OpenAI sẽ gửi một tin rất ngắn. Lưu key không đổi nguồn đang dùng. <button class="text-btn" data-page-link="overview">Đổi nguồn ở sơ đồ Tổng quan</button></p>
+        </div>
+      </section>
+
+      <!-- ============ desktop ============ -->
+      <section class="page" id="page-account">
+        <div class="card account" id="account"></div>
+        <div class="card">
+          <div class="card-head"><h2>Đổi sang tài khoản khác</h2></div>
+          <ol class="steps">
+            <li>Mở bản Official và đăng xuất ngay trong cửa sổ đó.</li>
+            <li>Quay lại trang này rồi bấm <b>Đăng nhập</b>.</li>
+          </ol>
+          <p class="hint">Model, connector và gói cước của bản Official do claude.ai quản lý, chỉnh trong Settings của cửa sổ đó.</p>
+        </div>
+      </section>
+
+      <!-- ============ connectors ============ -->
+      <section class="page" id="page-connectors">
+        <div class="tool-row">
+          <span class="grow"></span>
+          <label class="switch-label" id="bypassWrap">Bỏ hỏi quyền cho mọi connector
+            <input type="checkbox" id="bypassAll" class="switch">
+          </label>
+        </div>
+        <div class="card list" id="cnList"><div class="empty">Đang tải…</div></div>
+
+        <div class="card">
+          <div class="card-head"><h2>Thêm connector</h2><span class="hint" id="cnAddHint">Đăng nhập qua trình duyệt, Desktop sẽ khởi động lại</span></div>
+          <div class="chips" id="cnPresets"></div>
+          <form class="add-custom" id="cnCustom">
+            <input id="cnName" placeholder="tên (vd. mytool)" spellcheck="false" autocomplete="off" pattern="[A-Za-z0-9_.-]+" required>
+            <input id="cnUrl" placeholder="https://…/mcp" spellcheck="false" autocomplete="off" type="url" required>
+            <button class="ghost" type="submit">Thêm URL</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- ============ playground ============ -->
+      <section class="page" id="page-playground">
+        <div class="pg card">
+          <div class="pg-top">
+            <span class="pg-src" id="pgSrc"></span>
+            <button class="text-btn" data-page-link="overview">Đổi nguồn</button>
+            <span class="grow"></span>
+            <span class="pg-total" id="pgTotal"></span>
+            <button class="ghost sm" id="pgClear"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Chat mới</button>
+          </div>
+          <div class="pg-log" id="pgLog" aria-live="polite"></div>
+          <form class="pg-form" id="pgForm">
+            <textarea id="pgInput" rows="1" placeholder="Nhắn gì đó để thử…" aria-label="Tin nhắn"></textarea>
+            <div class="pg-bar">
+              <div id="pgModel"></div>
+              <span class="hint">Enter để gửi, Shift+Enter xuống dòng</span>
+              <button class="pg-send" id="pgSend" type="submit"></button>
+            </div>
+          </form>
+        </div>
+        <p class="hint">Đây là tin nhắn thật, tính vào hạn mức hoặc API key của nguồn đang dùng.</p>
+      </section>
+
+      <!-- ============ usage ============ -->
+      <section class="page" id="page-usage">
+        <div class="tool-row">
+          <div class="seg range" id="usageRange" role="radiogroup" aria-label="Khoảng thời gian">
+            <button data-range="today" role="radio">Hôm nay</button>
+            <button data-range="7d" role="radio">7 ngày</button>
+            <button data-range="30d" role="radio">30 ngày</button>
+            <button data-range="all" role="radio">Tất cả</button>
+          </div>
+        </div>
+        <div class="banner warn" id="usageOld" hidden><span>ccgw đang chạy bản cũ nên chưa đếm token. Khởi động lại để bắt đầu đếm.</span><button class="ghost sm" data-act="restart">Khởi động lại</button></div>
+        <div class="card pg-empty" id="usageEmpty" hidden></div>
+        <div class="usage" id="usageBody" hidden>
+          <div class="stats">
+            <div class="stat card"><span class="stat-label">Tổng token</span><span class="stat-value" id="uTotal"></span><span class="stat-note" id="uTotalNote"></span></div>
+            <div class="stat card"><span class="stat-label">Token vào</span><span class="stat-value" id="uIn"></span><span class="stat-note" id="uInNote"></span></div>
+            <div class="stat card"><span class="stat-label">Token ra</span><span class="stat-value" id="uOut"></span><span class="stat-note" id="uOutNote"></span></div>
+            <div class="stat card"><span class="stat-label">Yêu cầu</span><span class="stat-value" id="uReq"></span><span class="stat-note" id="uReqNote"></span></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Token theo thời gian</h2><div class="legend" id="uLegend"></div></div>
+            <div class="chart" id="uChart" role="img" tabindex="0"></div>
+            <details class="manual"><summary>Xem dạng bảng</summary><div class="grid-wrap" id="uTable"></div></details>
+          </div>
+          <div class="card"><div class="card-head"><h2>Theo nguồn</h2></div><div class="grid-wrap" id="uSources"></div></div>
+          <div class="card"><div class="card-head"><h2>Theo model</h2></div><div class="grid-wrap" id="uModels"></div></div>
+          <p class="hint">Số liệu lấy từ phản hồi của từng nguồn và chỉ lưu trên máy này. ccgw không lưu nội dung chat.</p>
+        </div>
+      </section>
+
+      <!-- ============ logs ============ -->
+      <section class="page" id="page-logs">
+        <div class="tool-row">
+          <div class="seg range" id="logView" role="radiogroup" aria-label="Loại nhật ký">
+            <button data-view="requests" role="radio">Yêu cầu</button>
+            <button data-view="system" role="radio">Hệ thống</button>
+          </div>
+          <div class="seg range" id="logOnly" role="radiogroup" aria-label="Lọc theo kết quả">
+            <button data-only="all" role="radio">Tất cả</button>
+            <button data-only="bad" role="radio">Chỉ lỗi</button>
+          </div>
+          <span class="grow"></span>
+          <input id="logFilter" class="search" placeholder="Tìm…" aria-label="Tìm trong nhật ký" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="card reqs" id="reqs">
+          <div class="rq-head" aria-hidden="true"><span>Giờ</span><span>Kết quả</span><span>Nguồn</span><span>Model</span><span>Vào</span><span>Ra</span><span>Thời gian</span><span></span></div>
+          <div class="rq-rows" id="reqRows"></div>
+        </div>
+        <div class="card sys" id="sys" hidden><div class="log" id="log" tabindex="0"></div></div>
+        <div class="tool-row" id="sysTools" hidden>
+          <label class="switch-label">Tự cuộn <input type="checkbox" id="logFollow" class="switch" checked></label>
+          <span class="grow"></span>
+          <button class="ghost sm" id="logClear">Xoá màn hình</button>
+          <button class="ghost sm" id="logOpen">Mở file</button>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div class="pop" id="pop" hidden></div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<div class="modal" id="modal" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modalText">
+    <p id="modalText"></p>
+    <div class="modal-actions">
+      <button class="ghost" id="modalNo">Huỷ</button>
+      <button class="primary" id="modalYes">Tiếp tục</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="keyModal" hidden>
+  <form class="modal-box" id="keyForm" role="dialog" aria-modal="true" aria-labelledby="keyTitle">
+    <h2 id="keyTitle"></h2>
+    <p class="hint" id="keyHint"></p>
+    <input type="text" class="mono" id="keyInput" autocomplete="off" spellcheck="false" aria-labelledby="keyTitle" aria-describedby="keyErr">
+    <div class="key-err" id="keyErr" role="alert"></div>
+    <div class="modal-actions">
+      <button class="ghost" type="button" id="keyNo">Huỷ</button>
+      <button class="primary" type="submit" id="keyYes">Lưu và dùng</button>
+    </div>
+  </form>
+</div>
+
+<script src="activity.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
