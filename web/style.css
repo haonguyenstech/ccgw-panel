@@ -124,6 +124,12 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .status { padding: 10px 12px; border-radius: 10px; background: var(--hover); }
 .pill { display: flex; align-items: center; gap: 9px; font-weight: 600; }
 .side-meta { color: var(--muted); font-size: 12px; margin-top: 2px; padding-left: 17px; font-variant-numeric: tabular-nums; }
+.app-update { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; padding: 5px 12px; border: 0; border-radius: 9px; background: none; text-align: left; font-size: 12px; overflow: hidden; transition: background .15s; }
+.app-update span { color: var(--muted); white-space: nowrap; } .app-update b { font-weight: 550; text-align: right; white-space: nowrap; }
+.app-update:hover { background: var(--hover); }
+.app-update.new { background: var(--accent); } .app-update.new :is(span, b) { color: var(--accent-ink); } .app-update.new span { display: none; } .app-update.new b { flex: 1; text-align: center; font-weight: 600; }
+.app-update.new:hover { filter: brightness(1.06); } .app-update.busy { cursor: progress; }
+.app-update::after { content: ""; position: absolute; left: 0; bottom: 0; width: var(--p, 0%); height: 3px; background: currentColor; transition: width .2s linear; } .app-update.new::after { background: var(--accent-ink); }
 .prefs { display: grid; grid-template-columns: 3fr 2fr; gap: 8px; }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }

@@ -31,6 +31,10 @@ frame and the menu-bar menu follow. Vietnamese is the source text, English lives
 | Thống kê | Tokens from `~/.ccgw/usage.jsonl` (written by the gateway, one line per request, no chat text): today, 7 days, 30 days or all; totals, a bar per day stacked by source, and tables per source and model. The colours were checked for colour blindness in both themes |
 | Nhật ký | One row per request (source, model, tokens, duration, why it failed or where it was passed on), and the live `gateway.log`; search and a failed-only filter on both |
 
+The button above the theme switch looks for a new version of the app on GitHub (also quietly at start and
+every six hours). When there is one, the same button downloads it, checks its signature, installs it and
+reopens the app; the gateway keeps running.
+
 Menu-bar icon: open, start, stop, restart, copy URL, copy key, quit. Closing the window keeps the
 app in the menu bar. Shortcuts: ⌘1–⌘5 pages, ⌘R refresh (Ctrl on Windows).
 
@@ -39,10 +43,16 @@ app in the menu bar. Shortcuts: ⌘1–⌘5 pages, ⌘R refresh (Ctrl on Windows
 ```bash
 cd src-tauri
 cargo test                 # core logic: parsing, health, key save, log follow, fake ccgw
-cargo tauri build          # → target/release/bundle/macos/CCGW Panel.app
-# Windows installer, built on a Mac (needs cargo-xwin, llvm and nsis):
-PATH="/opt/homebrew/opt/llvm/bin:$PATH" cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis
+cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'   # → target/release/bundle/macos/CCGW Panel.app
 ```
+
+### Release
+
+1. Raise `version` in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
+2. `./release.sh` builds and signs the Windows installer and the macOS app (Apple silicon) into `dist/`, with
+   the `latest.json` the update button reads. It needs cargo-xwin, llvm, nsis and the signing key
+   (`~/.tauri/ccgw-panel.key`). Without that key no update reaches the installed apps.
+3. `gh release create v<version> dist/*`. Installed apps see it as soon as it is the latest release.
 
 `ccgw` must be installed. A GUI app starts with launchd's PATH, so the panel asks the login
 shell for its PATH once and finds `ccgw` and `node` there.

@@ -85,7 +85,8 @@ const EN = {
   'Hội thoại': 'Conversations', 'Nhà cung cấp': 'Source', 'Cổng': 'Port',
   'Bản Official khác gì bản Gateway?': 'How is Official different from Gateway?', 'Đường đi': 'Route', 'Thẳng tới claude.ai, không qua ccgw. Tắt ccgw vẫn chat được.': 'Straight to claude.ai, not through ccgw. It works with ccgw stopped.',
   'Chi phí': 'Cost', 'Dùng hạn mức gói claude.ai của bạn, không tốn API key.': 'Uses your claude.ai plan, no API key spending.', 'Nơi lưu chat': 'Chats are kept', 'Trên claude.ai. Bản Gateway lưu chat riêng trên máy này.': 'On claude.ai. The Gateway Desktop keeps its own on this computer.',
-  'Sao chép': 'Copy', 'Đổi API key': 'Rotate API key', 'Kiểm tra cập nhật': 'Check for updates', 'Mở thư mục cấu hình': 'Open config folder', 'Không tìm thấy lệnh ccgw': 'ccgw command not found', 'Không tìm thấy lệnh ccgw trong PATH': 'ccgw command not found in PATH',
+  'Sao chép': 'Copy', 'Đổi API key': 'Rotate API key', 'Kiểm tra cập nhật': 'Check for updates', 'Kiểm tra bản ccgw mới': 'Check for a new ccgw', 'Đang tải {0}%': 'Downloading {0}%', 'Đang cài, app sẽ tự mở lại': 'Installing, the app will reopen', 'Cập nhật lên {0}': 'Update to {0}',
+  'Có bản {0}. Bấm lần nữa để cập nhật.': 'Version {0} is out. Click again to update.', 'Bạn đang dùng bản mới nhất': 'You have the latest version', 'Đã cập nhật CCGW Panel lên {0}': 'CCGW Panel updated to {0}', 'Mở thư mục cấu hình': 'Open config folder', 'Không tìm thấy lệnh ccgw': 'ccgw command not found', 'Không tìm thấy lệnh ccgw trong PATH': 'ccgw command not found in PATH',
 
   // keys
   'Chỉ lưu trên máy này': 'Stored on this computer only', 'Kiểm tra Anthropic và OpenAI sẽ gửi một tin rất ngắn. Lưu key không đổi nguồn đang dùng.': 'Testing Anthropic or OpenAI sends one very short message. Saving a key does not change the source in use.',
@@ -159,6 +160,7 @@ const EN = {
 
 // Messages that come from the Rust side (src-tauri/src), as whole strings.
 const EN_BACKEND = {
+  'Không kiểm tra được cập nhật: {0}': 'Could not check for updates: {0}', 'Không cài được bản cập nhật: {0}': 'Could not install the update: {0}', 'Chưa có bản cập nhật nào để cài': 'There is no update to install',
   'Nhà cung cấp không hỗ trợ API key': 'This source does not take an API key', 'Key phải bắt đầu bằng {0} và chỉ gồm chữ, số, - và _': 'The key must start with {0} and contain only letters, digits, - and _',
   'Bản ccgw đang cài chưa hỗ trợ kiểm tra kết nối, hãy cập nhật ccgw': 'The installed ccgw cannot test connections yet, please update it', 'Bản ccgw đang cài chưa hỗ trợ map model, hãy cập nhật ccgw': 'The installed ccgw cannot map models yet, please update it',
   'ccgw đang tắt hoặc không trả lời': 'ccgw is stopped or not answering', 'Địa chỉ ccgw không hợp lệ': 'The ccgw address is not valid', 'Không đọc được phản hồi: {0}': 'Could not read the reply: {0}', 'ccgw trả về phản hồi lạ': 'ccgw sent an unexpected reply',

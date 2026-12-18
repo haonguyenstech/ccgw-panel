@@ -1411,6 +1411,7 @@ function setLang(lang) {
   SRC.forEach(drawTest);
   MAPPED.forEach((p) => { if (maps[p].data) drawMaps(p); });
   drawSend();
+  drawUpdate();
   if (!pg.msgs.length && !pg.busy) renderEmpty();
   loadPlayground();
   redrawActivity();
@@ -1435,6 +1436,51 @@ bindSeg('#scope', (b) => setScope(b.dataset.scope));
 bindSeg('#themeSeg', (b) => setTheme(b.dataset.themePref));
 bindSeg('#langSeg', (b) => setLang(b.dataset.lang));
 initActivity();
+
+// ---------------------------------------------------------------- updates of this app
+//
+// One button, in the sidebar: it looks for a new version, and once there is one the
+// same button downloads, installs and restarts. A quiet look happens at start and
+// every few hours, so the button can offer it by itself.
+
+const upd = { version: '', next: '', phase: '', percent: 0 }; // phase: '' | 'checking' | 'installing'
+
+function drawUpdate() {
+  const b = $('#appUpdate'), busy = upd.phase === 'installing';
+  $('#appVersion').textContent = upd.version ? `App ${upd.version}` : 'App';
+  $('#appUpdateText').textContent = busy ? (upd.percent < 100 ? L`Đang tải ${upd.percent}%` : L`Đang cài, app sẽ tự mở lại`)
+    : upd.phase ? L`Đang kiểm tra…` : upd.next ? L`Cập nhật lên ${upd.next}` : L`Kiểm tra cập nhật`;
+  b.classList.toggle('new', !!upd.next);
+  b.classList.toggle('busy', !!upd.phase);
+  b.setAttribute('aria-busy', !!upd.phase);
+  b.style.setProperty('--p', busy ? upd.percent + '%' : '0%');
+}
+async function checkApp(quiet) {
+  if (upd.phase) return;
+  upd.phase = 'checking';
+  if (!quiet) drawUpdate();
+  try {
+    upd.next = await invoke('check_update') || '';
+    if (!quiet) toast(upd.next ? L`Có bản ${upd.next}. Bấm lần nữa để cập nhật.` : L`Bạn đang dùng bản mới nhất`);
+  } catch (e) {
+    if (quiet) console.warn(e); else toast(errText(e), true);
+  }
+  upd.phase = '';
+  drawUpdate();
+}
+async function installApp() {
+  // Restarting the panel would cut off a command it is running.
+  if (state.job && !state.job.done) return toast(L`Đang chạy một lệnh khác, đợi xong đã`, true);
+  Object.assign(upd, { phase: 'installing', percent: 0 });
+  drawUpdate();
+  try { await invoke('install_update'); } catch (e) {
+    upd.phase = '';
+    toast(errText(e), true);
+    drawUpdate();
+  }
+}
+$('#appUpdate').onclick = () => { if (!upd.phase) upd.next ? installApp() : checkApp(); };
+T.event.listen('update', ({ payload }) => { upd.percent = payload; drawUpdate(); });
 
 function refreshAll() {
   refreshSnap();
@@ -1480,9 +1526,16 @@ bindKeys();
   });
   invoke('cli_info').then((i) => {
     $('#cliInfo').textContent = i.bin ? `ccgw ${i.version || ''} · ${i.bin}` : L`Không tìm thấy lệnh ccgw`;
+    upd.version = i.panel || '';
+    drawUpdate();
+    const last = store.get('version');
+    if (last && upd.version && last !== upd.version) toast(L`Đã cập nhật CCGW Panel lên ${upd.version}`);
+    if (upd.version) store.set('version', upd.version);
     if (!i.bin) toast(L`Không tìm thấy lệnh ccgw trong PATH`, true);
   });
   setInterval(() => { if (!document.hidden) { refreshSnap(); refreshTopo(); refreshActivity(); } }, 2000);
+  setTimeout(() => checkApp(true), 4000);
+  setInterval(() => checkApp(true), 6 * 3_600_000);
   // Polling pauses while the window is hidden; catch up the moment it shows again.
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(); });
   setInterval(() => { if (!document.hidden && state.page === 'logs') pollLogs(); }, 1000);

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri_plugin_updater::{Update, UpdaterExt};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 
 #[derive(Default)]
@@ -132,12 +133,52 @@ async fn source_models(provider: String) -> Result<Value, String> {
     blocking(move || core::ccgw_capture(&["provider", "models", &provider, "--json"]).and_then(|(_, o)| core::parse_models(&o))).await?
 }
 
+/// The newer version found by the last check, waiting for a click.
+#[derive(Default)]
+struct Pending(Mutex<Option<Update>>);
+
+/// Looks at the latest GitHub release. Resolves with its version, or null when this is it.
 #[tauri::command]
-async fn cli_info() -> Result<Value, String> {
-    blocking(|| {
+async fn check_update(app: AppHandle) -> Result<Option<String>, String> {
+    let failed = |e: tauri_plugin_updater::Error| format!("Không kiểm tra được cập nhật: {e}");
+    let found = app.updater().map_err(failed)?.check().await.map_err(failed)?;
+    let version = found.as_ref().map(|u| u.version.clone());
+    *app.state::<Pending>().0.lock().unwrap() = found;
+    Ok(version)
+}
+
+/// Downloads that version, checks its signature, installs it and starts the app again.
+/// `update` events carry the percentage. The gateway is another process and keeps running.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    let update = app.state::<Pending>().0.lock().unwrap().clone().ok_or("Chưa có bản cập nhật nào để cài")?;
+    let (mut got, mut shown) = (0u64, 0u64);
+    let progress = app.clone();
+    update
+        .download_and_install(
+            move |chunk, total| {
+                got += chunk as u64;
+                let percent = total.map_or(0, |t| got * 100 / t.max(1)).min(100);
+                if percent != shown {
+                    shown = percent;
+                    let _ = progress.emit("update", percent);
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("Không cài được bản cập nhật: {e}"))?;
+    // On Windows the installer has already taken over and starts the app itself.
+    app.restart()
+}
+
+#[tauri::command]
+async fn cli_info(app: AppHandle) -> Result<Value, String> {
+    let panel = app.package_info().version.to_string();
+    blocking(move || {
         let bin = core::ccgw_bin();
         let version = core::ccgw_capture(&["--version"]).ok().map(|(_, o)| o.trim().to_string());
-        json!({ "bin": bin.map(|b| b.display().to_string()), "version": version })
+        json!({ "bin": bin.map(|b| b.display().to_string()), "version": version, "panel": panel })
     })
     .await
 }
@@ -390,6 +431,8 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(Jobs::default())
         .manage(Chat::default())
+        .manage(Pending::default())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             set_prefs,
             snapshot,
@@ -401,6 +444,8 @@ fn main() {
             connectors,
             source_models,
             cli_info,
+            check_update,
+            install_update,
             read_key,
             test_key,
             save_key,
