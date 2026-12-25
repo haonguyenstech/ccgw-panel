@@ -320,6 +320,9 @@ impl Session {
             .env("PATH", crate::core::login_path())
             .env("CLAUDE_AGENT_SDK_CLIENT_APP", "ccgw/1.0")
             .env("MCP_TOOL_TIMEOUT", TOOL_TIMEOUT_MS.to_string());
+        if gw.router.on() {
+            cmd.env("CLAUDE_CODE_MAX_RETRIES", "2"); // another source can take over: do not keep trying for minutes
+        }
         for name in NOT_OURS {
             cmd.env_remove(name);
         }

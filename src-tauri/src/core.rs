@@ -251,7 +251,7 @@ pub fn snapshot() -> Snapshot {
 
 /// Codex keeps its sign-in in auth.json, or in the system keyring when told to, where
 /// only `codex login status` could tell; that case counts as signed in.
-fn codex_signed_in() -> bool {
+pub fn codex_signed_in() -> bool {
     let dir = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map_or_else(|| user_home().join(".codex"), PathBuf::from);
     dir.join("auth.json").is_file()
         || std::fs::read_to_string(dir.join("config.toml")).is_ok_and(|t| t.contains("cli_auth_credentials_store"))
@@ -262,7 +262,10 @@ fn key_available(cfg: &Map<String, Value>, provider: &str, setting: &str) -> boo
     if str_of(cfg, &format!("{setting}KeySource")) == Some("saved") {
         return home_dir().join(format!("{provider}.key")).is_file();
     }
-    str_of(cfg, &format!("{setting}EnvFile")).is_some_and(|f| Path::new(f).is_file())
+    match str_of(cfg, &format!("{setting}EnvFile")) {
+        Some(f) => Path::new(f).is_file(),
+        None => std::env::var_os(format!("{}_API_KEY", provider.to_uppercase())).is_some_and(|v| !v.is_empty()),
+    }
 }
 
 // ------------------------------------------------------------------ API keys
@@ -293,8 +296,11 @@ pub fn read_api_key(provider: &str) -> Option<String> {
     let key = if str_of(&cfg, &format!("{setting}KeySource")) == Some("saved") {
         std::fs::read_to_string(home_dir().join(format!("{provider}.key"))).ok()?.trim().to_string()
     } else {
-        let text = std::fs::read_to_string(str_of(&cfg, &format!("{setting}EnvFile"))?).ok()?;
-        env_value(&text, &format!("{}_API_KEY", provider.to_uppercase()))?
+        let name = format!("{}_API_KEY", provider.to_uppercase());
+        match str_of(&cfg, &format!("{setting}EnvFile")) {
+            Some(f) => env_value(&std::fs::read_to_string(f).ok()?, &name)?,
+            None => std::env::var(name).ok()?.trim().to_string(),
+        }
     };
     Some(key).filter(|k| !k.is_empty())
 }
@@ -988,33 +994,47 @@ pub fn ccgw_bin() -> Option<PathBuf> {
     None
 }
 
-/// How to run the user's own Claude Code (kept current by its updater): the program and
-/// what goes before its arguments. `chosen` is config.json's claudePath.
-pub fn find_claude(chosen: Option<&str>) -> Option<(PathBuf, Vec<String>)> {
-    let dirs = || std::env::split_paths(login_path());
-    // An npm install can end in a script, which node runs.
-    let runs = |p: PathBuf| -> Option<(PathBuf, Vec<String>)> {
-        if p.extension().is_none_or(|e| e != "js" && e != "mjs") {
-            return Some((p, vec![]));
-        }
-        let node = dirs().map(|d| d.join(if cfg!(windows) { "node.exe" } else { "node" })).find(|n| n.is_file())?;
-        Some((node, vec![p.display().to_string()]))
-    };
+type Runs = (PathBuf, Vec<String>);
+
+/// How to run a program that may be a script of node's: it and what goes before its arguments.
+fn runs(p: PathBuf) -> Option<Runs> {
+    if p.extension().is_none_or(|e| e != "js" && e != "mjs") {
+        return Some((p, vec![]));
+    }
+    let node = on_path(if cfg!(windows) { "node.exe" } else { "node" })?;
+    Some((node, vec![p.display().to_string()]))
+}
+
+fn on_path(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(login_path()).map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// `chosen`, or `name` on the PATH. On Windows only a real .exe can be started directly;
+/// npm's .cmd is resolved to one of `files` in its package.
+fn find_cli(chosen: Option<&str>, name: &str, package: &str, files: &[&str]) -> Option<Runs> {
     if let Some(p) = chosen {
         return runs(p.into());
     }
     if !cfg!(windows) {
-        return dirs().map(|d| d.join("claude")).find(|p| p.is_file()).and_then(runs);
+        return on_path(name).and_then(runs);
     }
-    // Only a real .exe can be started directly; behind npm's .cmd is the package.
-    let exe = dirs().map(|d| d.join("claude.exe")).chain([user_home().join(".local/bin/claude.exe")]).find(|p| p.is_file());
-    let package = || {
-        dirs()
-            .filter(|d| d.join("claude.cmd").is_file())
-            .flat_map(|d| ["bin/claude.exe", "claude.exe", "cli.js"].map(|f| d.join("node_modules/@anthropic-ai/claude-code").join(f)))
+    let own = user_home().join(".local/bin").join(format!("{name}.exe"));
+    let packaged = || {
+        std::env::split_paths(login_path())
+            .filter(|d| d.join(format!("{name}.cmd")).is_file())
+            .flat_map(|d| files.iter().map(move |f| d.join("node_modules").join(package).join(f)))
             .find(|p| p.is_file())
     };
-    exe.or_else(package).and_then(runs)
+    on_path(&format!("{name}.exe")).or(Some(own).filter(|p| p.is_file())).or_else(packaged).and_then(runs)
+}
+
+/// The user's own Claude Code, which its updater keeps current. `chosen` is config.json's claudePath.
+pub fn find_claude(chosen: Option<&str>) -> Option<Runs> {
+    find_cli(chosen, "claude", "@anthropic-ai/claude-code", &["bin/claude.exe", "claude.exe", "cli.js"])
+}
+
+pub fn find_codex(chosen: Option<&str>) -> Option<Runs> {
+    find_cli(chosen, "codex", "@openai/codex", &["bin/codex.js"])
 }
 
 /// A command that does not flash a console window on Windows.

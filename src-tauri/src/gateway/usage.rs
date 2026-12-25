@@ -8,11 +8,34 @@ use axum::response::Response;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::io::Write;
+use std::sync::{Arc, Mutex};
+
+/// What a source knows better than its reply says.
+#[derive(Clone, Default)]
+pub struct Facts(Arc<Mutex<(Option<String>, Option<[u64; 4]>)>>);
+
+impl Facts {
+    /// The model that really answers.
+    pub fn answered_by(&self, model: &str) {
+        super::lock(&self.0).0 = Some(model.into());
+    }
+
+    /// Adds to the tokens this request used, where they differ from the reply's.
+    pub fn spent(&self, input: u64, output: u64, cache_read: u64) {
+        let mut f = super::lock(&self.0);
+        let t = f.1.get_or_insert([0; 4]);
+        t[0] += input;
+        t[1] += output;
+        t[2] += cache_read;
+    }
+}
+
+type Learn = Box<dyn FnOnce(u16, Option<&str>) + Send>;
 
 /// Watches one reply on its way out. Dropped before the reply was through means the
 /// client left (499).
 pub struct Meter {
-    at: u64,
+    pub at: u64,
     provider: String,
     model: String,
     answered: Option<String>,
@@ -20,13 +43,19 @@ pub struct Meter {
     error: Option<String>,
     status: u16,
     line: Vec<u8>,
+    pub facts: Facts,
+    /// Told how it ended: the status and the error, if any.
+    pub learn: Option<Learn>,
+    /// The source that took over after this one failed.
+    next: Option<String>,
+    silent: bool,
 }
 
 const FIELDS: [&str; 4] = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];
 
 impl Meter {
     pub fn new(provider: &str, model: &str) -> Self {
-        Meter { at: now_ms(), provider: provider.into(), model: model.into(), answered: None, tokens: [0; 4], error: None, status: 499, line: Vec::new() }
+        Meter { at: now_ms(), provider: provider.into(), model: model.into(), answered: None, tokens: [0; 4], error: None, status: 499, line: Vec::new(), facts: Facts::default(), learn: None, next: None, silent: false }
     }
 
     fn read(&mut self, event: &Value) {
@@ -39,7 +68,7 @@ impl Meter {
                 self.tokens[i] = n;
             }
         }
-        if event["type"] == "error" {
+        if event["type"] == "error" || event["error"].is_object() {
             self.error = event["error"]["message"].as_str().or(event["error"]["type"].as_str()).map(Into::into);
         }
     }
@@ -61,15 +90,22 @@ impl Meter {
     }
 
     fn row(&self, ms: u64) -> (String, Value) {
-        let model = split_1m(self.answered.as_deref().filter(|m| !m.is_empty()).unwrap_or(&self.model)).0;
+        let (real, spent) = super::lock(&self.facts.0).clone();
+        let model = split_1m(real.as_deref().or(self.answered.as_deref()).filter(|m| !m.is_empty()).unwrap_or(&self.model)).0;
         let model = if model.is_empty() { "?" } else { model };
-        let [input, output, cache_read, cache_write] = self.tokens;
+        let [input, output, cache_read, cache_write] = spent.unwrap_or(self.tokens);
         let brief = self.error.as_ref().map(|e| e.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect::<String>());
         let what = match &brief {
             Some(b) => format!(" error: {b}"),
             None if self.status == 499 => " cancelled".into(),
             None => String::new(),
         };
+        if let Some(next) = &self.next {
+            let line = format!("{} {model} {}{what} {ms}ms, passed on to {next}", self.provider, self.status);
+            let row = json!({ "at": self.at, "provider": self.provider, "model": model, "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+                "ms": ms, "status": self.status, "error": brief, "next": next });
+            return (line, row);
+        }
         let line = format!("{} {model} {}{what} in={} out={output} {ms}ms", self.provider, self.status, input + cache_read + cache_write);
         let mut row = json!({ "at": self.at, "provider": self.provider, "model": model, "input": input, "output": output,
             "cacheRead": cache_read, "cacheWrite": cache_write, "ms": ms, "status": self.status });
@@ -77,6 +113,19 @@ impl Meter {
             row["error"] = b.into();
         }
         (line, row)
+    }
+
+    /// Records a try that failed and was passed on to another source.
+    pub fn passed_on(mut self, status: u16, error: &str, next: &str) {
+        self.status = status;
+        self.error = Some(if error.is_empty() { format!("HTTP {status}") } else { error.into() });
+        self.next = Some(next.into());
+        self.learn = None; // the caller knows more: how long to rest
+    }
+
+    /// Ends without a row.
+    pub fn discard(mut self) {
+        self.silent = true;
     }
 
     /// Hands the reply on, counting as it goes by.
@@ -110,12 +159,18 @@ impl Meter {
 
 impl Drop for Meter {
     fn drop(&mut self) {
+        if self.silent {
+            return;
+        }
         let (line, row) = self.row(now_ms().saturating_sub(self.at));
         log!("{line}");
         let mut open = std::fs::OpenOptions::new();
         open.append(true).create(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        if let Some(learn) = self.learn.take() {
+            learn(self.status, self.error.as_deref());
+        }
         let file = crate::core::usage_file();
         if let Err(e) = open.open(file).and_then(|mut f| f.write_all(format!("{row}\n").as_bytes())) {
             log!("usage not recorded: {e}");

@@ -5,11 +5,17 @@
 //! It takes over from the Node gateway (ccgw's src/server.mjs) with the same settings,
 //! address, key, log and usage file.
 
+mod apis;
+pub mod codex;
 mod conversation;
 mod credential;
 mod models;
+mod openai;
+pub mod route;
 mod session;
+pub mod slots;
 mod usage;
+mod writer;
 
 use crate::core;
 use axum::body::{to_bytes, Body, Bytes};
@@ -19,7 +25,9 @@ use axum::response::Response;
 use conversation::*;
 use credential::Provider;
 use models::Model;
+use route::{fault_of, Router};
 use serde_json::{json, Value};
+use usage::{Facts, Meter};
 use session::{error_body, thinking_budget, Out, OutTx, Session, Sink, Wanted};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -115,6 +123,8 @@ struct Models {
 
 pub struct Gateway {
     set: Settings,
+    router: Router,
+    codex: tokio::sync::Mutex<Option<Arc<codex::Server>>>,
     debug: bool,
     work_dir: PathBuf,
     credential: Option<Provider>,
@@ -409,22 +419,11 @@ impl Gateway {
         self.evict(); // a burst may have left more than the limit
     }
 
-    async fn messages(self: &Arc<Self>, req: Value, headers: &HeaderMap) -> Response {
-        if self.credential.is_some() {
-            let gw = self.clone();
-            let problem = tokio::task::spawn_blocking(move || gw.credential.as_ref()?.problem()).await.ok().flatten();
-            if let Some(p) = problem {
-                // Not 401: Desktop's CLI turns that into a generic "run /login" and drops the message.
-                return reply(400, error_body("invalid_request_error", &p));
-            }
-        }
-        let beta = headers.get("anthropic-beta").and_then(|v| v.to_str().ok()).unwrap_or("");
-        let model = models::cli_model(req["model"].as_str().unwrap_or(""), beta, self.set.expose_1m);
-        // The turn runs on its own: it must tidy up even when the client leaves and this
-        // future is dropped, which it notices by `out` closing.
+    /// Runs a turn on its own: it must tidy up even when the client leaves and the
+    /// request's future is dropped, which it notices by `out` closing.
+    async fn respond<F: std::future::Future<Output = ()> + Send + 'static>(turn: impl FnOnce(OutTx) -> F) -> Response {
         let (out, mut rx) = mpsc::unbounded_channel();
-        let gw = self.clone();
-        tokio::spawn(async move { gw.turn(req, model, out).await });
+        tokio::spawn(turn(out));
         let first = match rx.recv().await {
             Some(Out::Json(status, body)) => return reply(status, body),
             Some(Out::Sse(s)) => s,
@@ -448,6 +447,138 @@ impl Gateway {
             .expect("valid headers")
     }
 
+    /// One source's answer, with the settings of the moment.
+    async fn ask(self: &Arc<Self>, source: &str, req: &Value, raw: &str, query: &str, headers: &HeaderMap, facts: Facts) -> Response {
+        match source {
+            "claude" => self.ask_claude(req.clone(), headers).await,
+            "codex" => {
+                let (gw, req) = (self.clone(), req.clone());
+                Self::respond(move |out| codex::turn(gw, req, out, facts)).await
+            }
+            "openai" => {
+                let (cfg, req) = ((*self.router.config()).clone(), req.clone());
+                Self::respond(move |out| openai::turn(cfg, req, out, facts)).await
+            }
+            "deepseek" => apis::deepseek(&self.router.config(), req, headers).await,
+            _ => apis::proxy("anthropic", Method::POST, &format!("/v1/messages{query}"), headers, Some(apis::upstream_text(raw))).await,
+        }
+    }
+
+    /// Answers with the chosen source or, with auto route on, the first one able to.
+    async fn messages(self: &Arc<Self>, req: Option<Value>, raw: &str, query: &str, headers: &HeaderMap) -> Response {
+        let model = req.as_ref().and_then(|v| v["model"].as_str()).unwrap_or("").to_string();
+        let meter = |source: &str| {
+            let mut m = Meter::new(source, &model);
+            let (gw, id) = (self.clone(), source.to_string());
+            m.learn = Some(Box::new(move |status, error| match error {
+                // A reply that broke off says it too, though too late for this request.
+                Some(e) if status != 499 => {
+                    if let Some(why) = fault_of(if status == 200 { 0 } else { status }, e) {
+                        gw.router.rest(&id, why, None);
+                    }
+                }
+                None if status == 200 => gw.router.worked(&id),
+                _ => {}
+            }));
+            m
+        };
+        let chosen = self.router.chosen;
+        let Some(req) = req else {
+            let m = meter(chosen);
+            // A body that cannot be read is for the API to explain.
+            let answer = match chosen {
+                "anthropic" => self.ask(chosen, &Value::Null, raw, query, headers, m.facts.clone()).await,
+                _ => reply(400, error_body("invalid_request_error", "the request body is not a JSON object")),
+            };
+            return m.watch(answer).await;
+        };
+        if !self.router.on() {
+            let m = meter(chosen);
+            let answer = self.ask(chosen, &req, raw, query, headers, m.facts.clone()).await;
+            return m.watch(answer).await;
+        }
+
+        // Tool results go back to the source that made the calls.
+        let last = req["messages"].as_array().and_then(|m| m.last()).map(|m| blocks(&m["content"])).unwrap_or_default();
+        let results: Vec<Value> = last.into_iter().filter(|b| b["type"] == "tool_result").collect();
+        let codex = self.codex.lock().await.clone();
+        let holder = if results.is_empty() {
+            None
+        } else if codex.is_some_and(|c| c.waits_for(&results)) {
+            Some("codex")
+        } else {
+            lock(&self.sessions).iter().any(|s| s.waits_for(&results)).then_some("claude")
+        };
+        let gw = self.clone();
+        let order = tokio::task::spawn_blocking(move || gw.router.order(holder)).await.unwrap_or(vec![chosen]);
+        let mut first: Option<(StatusCode, HeaderMap, Bytes, &str, u64)> = None;
+        let mut others: Vec<String> = Vec::new();
+        for (i, id) in order.iter().enumerate() {
+            let m = meter(id);
+            let at = now_ms();
+            let answer = self.ask(id, &req, raw, query, headers, m.facts.clone()).await;
+            if answer.status().as_u16() < 400 {
+                return m.watch(answer).await;
+            }
+            let (head, body) = answer.into_parts();
+            let body = to_bytes(body, usize::MAX).await.unwrap_or_default();
+            let status = head.status.as_u16();
+            let message = message_of(&body);
+            let why = fault_of(status, &message);
+            // What the first source calls a bad request is one. A stand-in may just not take it.
+            if why.is_none() && first.is_none() {
+                return m.watch(Response::from_parts(head, Body::from(body))).await;
+            }
+            if let Some(why) = why {
+                self.router.rest(id, why, head.headers.get("retry-after").and_then(|v| v.to_str().ok()));
+            }
+            let brief: String = message.chars().take(120).collect();
+            match order.get(i + 1) {
+                Some(next) if first.is_some() => m.passed_on(status, &message, next),
+                Some(next) => {
+                    first = Some((head.status, head.headers, body, id, at));
+                    m.passed_on(status, &message, next);
+                    continue;
+                }
+                None if first.is_some() => m.discard(), // the first one's row stands for the request
+                None => return m.watch(Response::from_parts(head, Body::from(body))).await,
+            }
+            others.push(format!("{id}: {brief}"));
+        }
+        // Nobody could: the first answer is about the source the user chose.
+        let Some((status, headers, body, id, at)) = first else { return reply(500, error_body("api_error", "no source to ask")) };
+        let mut m = Meter::new(id, &model); // teaches the router nothing: it rests already, for as long as it asked
+        m.at = at;
+        let mut v: Value = serde_json::from_slice(&body).unwrap_or_else(|_| error_body("api_error", &message_of(&body)));
+        if !others.is_empty() {
+            v["error"]["message"] = format!("{} (ccgw also tried {})", v["error"]["message"].as_str().unwrap_or(""), others.join("; ")).into();
+        }
+        let mut r = reply(status.as_u16(), v);
+        if let Some(after) = headers.get("retry-after") {
+            r.headers_mut().insert("retry-after", after.clone());
+        }
+        m.watch(r).await
+    }
+
+    fn evict_codex(&self, server: &codex::Server) {
+        server.evict(self.set.max_sessions, self.set.ttl);
+    }
+
+    async fn ask_claude(self: &Arc<Self>, req: Value, headers: &HeaderMap) -> Response {
+        if self.credential.is_some() {
+            let gw = self.clone();
+            let problem = tokio::task::spawn_blocking(move || gw.credential.as_ref()?.problem()).await.ok().flatten();
+            if let Some(p) = problem {
+                // Not 401: Desktop's CLI turns that into a generic "run /login" and drops the message.
+                return reply(400, error_body("invalid_request_error", &p));
+            }
+        }
+        let beta = headers.get("anthropic-beta").and_then(|v| v.to_str().ok()).unwrap_or("");
+        let model = models::cli_model(req["model"].as_str().unwrap_or(""), beta, self.set.expose_1m);
+        let gw = self.clone();
+        Self::respond(move |out| async move { gw.turn(req, model, out).await }).await
+    }
+
     // ------------------------------------------------------------ http
 
     fn authorized(&self, h: &HeaderMap) -> bool {
@@ -466,8 +597,8 @@ impl Gateway {
         let get = head.method == Method::GET;
         let post = head.method == Method::POST;
         if path.is_empty() || path == "/health" {
-            return reply(200, json!({ "ok": true, "name": "ccgw", "version": VERSION, "provider": "claude", "sessions": lock(&self.sessions).len(),
-                "warm": lock(&self.spares).len(), "counts": true, "auto": { "on": false } }));
+            return reply(200, json!({ "ok": true, "name": "ccgw", "version": VERSION, "provider": self.router.chosen, "sessions": lock(&self.sessions).len() + self.codex_sessions(),
+                "warm": lock(&self.spares).len(), "counts": true, "auto": self.router.state() }));
         }
         if !self.authorized(&head.headers) {
             return reply(401, error_body("authentication_error", "invalid api key"));
@@ -476,18 +607,28 @@ impl Gateway {
             self.stop.notify_one();
             return reply(200, json!({ "ok": true }));
         }
+        let chosen = self.router.chosen;
+        let query = head.uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+        if chosen == "anthropic" {
+            if !apis::is_anthropic_route(&head.method, path) {
+                return reply(404, error_body("not_found_error", "This endpoint is unavailable in Anthropic API mode."));
+            }
+            if get {
+                return self.anthropic_or_ours(apis::proxy(chosen, Method::GET, &format!("{path}{query}"), &head.headers, None).await, || None).await;
+            }
+        }
+        if let Some(slots) = slots::api_models(&self.router.config(), chosen).filter(|_| get && path.starts_with("/v1/models")) {
+            return list_or_one(path, slots.clone(), &slots);
+        }
         if get && path == "/v1/models" {
             let data: Vec<Value> = self.list_models().await.iter().map(|m| models::to_api(m, self.set.expose_1m)).collect();
-            let id = |m: Option<&Value>| m.map_or(Value::Null, |m| m["id"].clone());
-            return reply(200, json!({ "first_id": id(data.first()), "last_id": id(data.last()), "has_more": false, "data": data }));
+            return list_or_one(path, data, &[]);
         }
-        if let Some(id) = path.strip_prefix("/v1/models/").filter(|_| get) {
-            let id = percent_decode(id);
+        if get && path.starts_with("/v1/models/") {
             self.list_models().await;
             // Older chats can still name a model that is no longer listed.
             let all: Vec<Value> = lock(&self.models).all.iter().map(|m| models::to_api(m, self.set.expose_1m)).collect();
-            let found = all.into_iter().find(|m| m["id"] == *id || m["id"] == *format!("{id}[1m]"));
-            return found.map_or_else(|| reply(404, error_body("not_found_error", "model not found")), |m| reply(200, m));
+            return list_or_one(path, vec![], &all);
         }
         if post && matches!(path, "/v1/messages" | "/v1/messages/count_tokens") {
             let counting = path.ends_with("count_tokens");
@@ -495,24 +636,48 @@ impl Gateway {
             let Ok(bytes) = to_bytes(body, usize::MAX).await else {
                 return reply(400, error_body("invalid_request_error", "the request was cut off"));
             };
-            let parsed = serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object);
+            let raw = String::from_utf8_lossy(&bytes).into_owned();
             drop(bytes);
-            if counting {
-                let v = parsed.unwrap_or_default();
+            let parsed = serde_json::from_str::<Value>(&raw).ok().filter(Value::is_object);
+            if !counting {
+                return self.messages(parsed, &raw, &query, &head.headers).await;
+            }
+            let v = parsed.unwrap_or_default();
+            let count = move || {
                 let or = |k: &str, d: Value| v.get(k).cloned().unwrap_or(d);
                 let text = json!([or("system", "".into()), or("messages", json!([])), or("tools", json!([]))]).to_string();
-                return reply(200, json!({ "input_tokens": (text.encode_utf16().count() as f64 / 3.5).ceil() as u64 }));
-            }
-            let model = parsed.as_ref().and_then(|v| v["model"].as_str()).unwrap_or("");
-            let meter = usage::Meter::new("claude", model);
-            let answer = match parsed {
-                Some(v) => self.messages(v, &head.headers).await,
-                None => reply(400, error_body("invalid_request_error", "the request body is not a JSON object")),
+                Some(reply(200, json!({ "input_tokens": (text.encode_utf16().count() as f64 / 3.5).ceil() as u64 })))
             };
-            return meter.watch(answer).await;
+            if chosen == "anthropic" {
+                let answer = apis::proxy(chosen, Method::POST, &format!("{path}{query}"), &head.headers, Some(apis::upstream_text(&raw))).await;
+                return self.anthropic_or_ours(answer, count).await;
+            }
+            return count().expect("always counts");
         }
         log!("unhandled {} {}", head.method, head.uri);
         reply(404, error_body("not_found_error", &format!("{} {path} is not supported by ccgw", head.method)))
+    }
+
+    fn codex_sessions(&self) -> usize {
+        self.codex.try_lock().ok().and_then(|c| c.as_ref().map(|c| c.sessions())).unwrap_or(0)
+    }
+
+    /// With auto route on, the chat can go on elsewhere while Anthropic's API fails;
+    /// Desktop must not lose its model list and token counts meanwhile.
+    async fn anthropic_or_ours(self: &Arc<Self>, answer: Response, ours: impl FnOnce() -> Option<Response>) -> Response {
+        if answer.status().as_u16() < 400 || !self.router.on() {
+            return answer;
+        }
+        let (head, body) = answer.into_parts();
+        let body = to_bytes(body, usize::MAX).await.unwrap_or_default();
+        if fault_of(head.status.as_u16(), &message_of(&body)).is_none() {
+            return Response::from_parts(head, Body::from(body));
+        }
+        if let Some(r) = ours() {
+            return r;
+        }
+        let data: Vec<Value> = lock(&self.models).all.iter().map(|m| models::to_api(m, false)).collect();
+        list_or_one("/v1/models", data, &[])
     }
 
     /// Ends every process; they must not outlive us.
@@ -522,6 +687,9 @@ impl Gateway {
         let spares: Vec<Spare> = lock(&self.spares).drain(..).collect();
         for s in spares {
             if s.task.is_finished() { self.drop_spare(s) } else { s.task.abort() }
+        }
+        if let Some(c) = self.codex.lock().await.take() {
+            c.close();
         }
         let open = lock(&self.sessions).clone(); // not in the loop: closing takes the lock again
         for s in open {
@@ -533,6 +701,24 @@ impl Gateway {
                 break;
             }
         }
+    }
+}
+
+/// The answer to /v1/models, or to /v1/models/ID out of `all`.
+fn list_or_one(path: &str, data: Vec<Value>, all: &[Value]) -> Response {
+    let Some(id) = path.strip_prefix("/v1/models/") else {
+        let id = |m: Option<&Value>| m.map_or(Value::Null, |m| m["id"].clone());
+        return reply(200, json!({ "first_id": id(data.first()), "last_id": id(data.last()), "has_more": false, "data": data }));
+    };
+    let id = percent_decode(id);
+    let found = all.iter().find(|m| m["id"] == *id || m["id"] == *format!("{id}[1m]"));
+    found.map_or_else(|| reply(404, error_body("not_found_error", "model not found")), |m| reply(200, m.clone()))
+}
+
+fn message_of(body: &[u8]) -> String {
+    match serde_json::from_slice::<Value>(body) {
+        Ok(v) => v["error"]["message"].as_str().unwrap_or("").into(),
+        Err(_) => String::from_utf8_lossy(body).chars().take(300).collect(),
     }
 }
 
@@ -574,9 +760,7 @@ async fn serve() -> Result<(), String> {
     core::ensure_api_key()?;
     let cfg = core::read_config();
     let source = cfg.get("inferenceProvider").and_then(Value::as_str).unwrap_or("claude");
-    if source != "claude" || cfg.get("autoRoute") == Some(&Value::Bool(true)) {
-        return Err(format!("this gateway serves Claude Code only so far; config.json asks for {source}{}", if source == "claude" { " with auto route" } else { "" }));
-    }
+    let chosen = route::SOURCES.into_iter().find(|s| *s == source).ok_or_else(|| format!("config.json asks for an unknown source: {source}"))?;
     let set = Settings::read(&cfg)?;
     let work_dir = core::home_dir().join("work");
     std::fs::create_dir_all(&work_dir).map_err(|e| format!("{}: {e}", work_dir.display()))?;
@@ -587,6 +771,8 @@ async fn serve() -> Result<(), String> {
     })?;
     let gw = Arc::new(Gateway {
         set,
+        router: Router::new(chosen),
+        codex: Default::default(),
         debug: std::env::var_os("CCGW_DEBUG").is_some(),
         work_dir,
         credential: cfg.get("credential").and_then(Provider::from_config),
@@ -602,25 +788,47 @@ async fn serve() -> Result<(), String> {
         stop: Notify::new(),
     });
 
-    let claude = gw.claude().map_or("not found".into(), |(p, _)| p.display().to_string());
-    log!("ccgw v{VERSION} listening on http://{host}:{port} (claude: {claude})");
-    // One process for no system prompt up front, which also names the models.
-    lock(&gw.seen).push_back((session_key("", &[]), 1));
-    if gw.set.warm_pool > 0 {
-        gw.refill_spare(session_key("", &[]), String::new(), vec![]);
+    let on = if gw.router.on() { " · auto route on" } else { "" };
+    let backend = match chosen {
+        "claude" => format!("claude: {}", gw.claude().map_or("not found".into(), |(p, _)| p.display().to_string())),
+        other => other.to_string(),
+    };
+    log!("ccgw v{VERSION} listening on http://{host}:{port} ({backend}){on}");
+    if chosen == "codex" {
+        let gw = gw.clone();
+        tokio::spawn(async move {
+            let t = std::time::Instant::now();
+            match codex::shared(&gw).await {
+                Ok(_) => log!("Codex ready in {} ms", t.elapsed().as_millis()),
+                Err(e) => log!("Codex did not start: {e:?}"),
+            }
+        });
+    }
+    if chosen != "claude" {
+        lock(&gw.models).asking = false; // asked for when a chat first gets there
     } else {
-        lock(&gw.models).asking = false;
-        gw.refresh_models();
+        // One process for no system prompt up front, which also names the models.
+        lock(&gw.seen).push_back((session_key("", &[]), 1));
+        if gw.set.warm_pool > 0 {
+            gw.refill_spare(session_key("", &[]), String::new(), vec![]);
+        } else {
+            lock(&gw.models).asking = false;
+            gw.refresh_models();
+        }
     }
     let minutely = gw.clone();
     tokio::spawn(async move {
         let describe = minutely.clone();
-        let _ = tokio::task::spawn_blocking(move || describe.credential.as_ref().map(|c| log!("{}", c.describe()))).await;
+        let ours = minutely.router.chosen == "claude"; // or the sign-in is no concern of ours
+        let _ = tokio::task::spawn_blocking(move || describe.credential.as_ref().filter(|_| ours).map(|c| log!("{}", c.describe()))).await;
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
             minutely.evict();
+            if let Some(c) = minutely.codex.lock().await.clone() {
+                minutely.evict_codex(&c);
+            }
             let gw = minutely.clone();
-            let _ = tokio::task::spawn_blocking(move || gw.credential.as_ref().map(|c| c.check())).await;
+            let _ = tokio::task::spawn_blocking(move || gw.credential.as_ref().filter(|_| ours).map(|c| c.check())).await;
         }
     });
 
