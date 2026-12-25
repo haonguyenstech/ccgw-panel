@@ -78,10 +78,14 @@ pub fn ensure_api_key() -> Result<(), String> {
     if str_of(&cfg, "apiKey").is_some() {
         return Ok(());
     }
-    cfg.insert("apiKey".into(), format!("sk-ccgw-{}", crate::gateway::random_hex()).into());
+    cfg.insert("apiKey".into(), new_api_key().into());
     std::fs::create_dir_all(home_dir()).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())? + "\n";
     write_private(&config_file(), text.as_bytes())
+}
+
+pub fn new_api_key() -> String {
+    format!("sk-ccgw-{}", crate::gateway::random_hex())
 }
 
 fn str_of<'a>(cfg: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -452,135 +456,13 @@ pub fn strip_ansi(s: &str) -> String {
 
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct Connector {
-    pub name: String,
-    pub target: String,
-    pub kind: String,
-    pub no_prompts: bool,
-}
-
-/// Rows of `ccgw connector list [--official]`:
-/// `  clickup      https://mcp.clickup.com/mcp (OAuth) no prompts`
-pub fn parse_connectors(text: &str) -> Vec<Connector> {
-    let text = strip_ansi(text);
-    let mut out = Vec::new();
-    for line in text.lines() {
-        if !line.starts_with("  ") || line.starts_with("   ") {
-            continue;
-        }
-        let t = line.trim();
-        if t.is_empty() || t.starts_with("presets:") || t.starts_with("No ") {
-            continue;
-        }
-        let Some((name, rest)) = t.split_once(char::is_whitespace) else { continue };
-        let mut rest = rest.trim().to_string();
-        let no_prompts = rest.ends_with("no prompts");
-        if no_prompts {
-            rest.truncate(rest.len() - "no prompts".len());
-            rest = rest.trim_end().to_string();
-        }
-        let mut kind = "remote";
-        for (suffix, k) in [("(OAuth)", "oauth"), ("(local)", "local")] {
-            if rest.ends_with(suffix) {
-                rest.truncate(rest.len() - suffix.len());
-                rest = rest.trim_end().to_string();
-                kind = k;
-            }
-        }
-        out.push(Connector { name: name.into(), target: rest, kind: kind.into(), no_prompts });
-    }
-    out
-}
-
-/// `presets: clickup, linear, …` from the same listing.
-pub fn parse_presets(text: &str) -> Vec<String> {
-    strip_ansi(text)
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("presets:").map(str::to_string))
-        .map(|p| p.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
-        .unwrap_or_default()
-}
-
-#[derive(Debug, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
 pub struct DesktopState {
     /// "gateway", "login" or "unknown"
     pub mode: String,
-    pub profile: Option<String>,
     pub official_running: Option<bool>,
     pub official_signed_in: Option<bool>,
     pub supported: bool,
-    pub raw: String,
 }
-
-pub fn parse_desktop(text: &str) -> DesktopState {
-    let raw = strip_ansi(text);
-    let mut s = DesktopState {
-        mode: "unknown".into(),
-        profile: None,
-        official_running: None,
-        official_signed_in: None,
-        supported: !raw.contains("only available on macOS and Windows"),
-        raw: raw.trim().to_string(),
-    };
-    for line in raw.lines() {
-        let l = line.trim();
-        if let Some(rest) = l.strip_prefix("Claude Desktop:") {
-            let rest = rest.trim();
-            s.mode = if rest.starts_with("gateway") {
-                "gateway".into()
-            } else if rest.starts_with("login") {
-                "login".into()
-            } else {
-                "unknown".into()
-            };
-            if let Some(i) = rest.find("(profile:") {
-                let p = rest[i + 9..].trim();
-                s.profile = Some(p.strip_suffix(')').unwrap_or(p).trim().to_string());
-            }
-        } else if let Some(rest) = l.strip_prefix("Official Claude Desktop:") {
-            let rest = rest.to_lowercase();
-            s.official_running = Some(!rest.contains("not running"));
-            s.official_signed_in = Some(rest.contains("signed in") && !rest.contains("not signed in"));
-        }
-    }
-    s
-}
-
-/// `ccgw provider test <id> --json`. A key still being typed goes in the environment,
-/// where the process list does not show it.
-pub fn test_provider(provider: &str, key: Option<&str>) -> Result<Value, String> {
-    let args = ["provider", "test", provider, "--json"].map(String::from);
-    let mut cmd = ccgw_command(&args)?;
-    cmd.env_remove("CCGW_TEST_KEY");
-    if let Some(k) = key.map(str::trim).filter(|k| !k.is_empty()) {
-        validate_key(provider, k)?;
-        cmd.env("CCGW_TEST_KEY", k);
-    }
-    let o = cmd.output().map_err(|e| e.to_string())?;
-    json_line(&String::from_utf8_lossy(&o.stdout), |v| v.get("ok").is_some_and(Value::is_boolean))
-        .ok_or_else(|| "Bản ccgw đang cài chưa hỗ trợ kiểm tra kết nối, hãy cập nhật ccgw".into())
-}
-
-fn json_line(text: &str, is: impl Fn(&Value) -> bool) -> Option<Value> {
-    text.lines().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok().filter(|v| is(v)))
-}
-
-/// `ccgw provider models <id> --json`: { slots, models, error? }. The JSON is one line.
-pub fn parse_models(text: &str) -> Result<Value, String> {
-    json_line(text, |v| v.get("slots").is_some_and(Value::is_array))
-        .ok_or_else(|| "Bản ccgw đang cài chưa hỗ trợ map model, hãy cập nhật ccgw".into())
-}
-
-/// `ccgw permissions`: whether every connector skips the prompts.
-pub fn parse_bypass_all(text: &str) -> bool {
-    strip_ansi(text)
-        .lines()
-        .next()
-        .is_some_and(|l| l.contains("bypassed"))
-}
-
-// ------------------------------------------------------------------ running ccgw
 
 // ------------------------------------------------------------------ playground
 //
@@ -610,6 +492,12 @@ fn gateway_request(method: &str, path: &str, body: &str) -> Result<TcpStream, St
 }
 
 /// Reads the status line and headers, leaving the reader at the body.
+/// Asks the running gateway to end; false when it does not take our word for it.
+pub fn shut_down_gateway() -> bool {
+    let Ok(s) = gateway_request("POST", "/admin/shutdown", "{}") else { return false };
+    read_head(&mut BufReader::new(s)).is_ok_and(|status| status == 200)
+}
+
 fn read_head(r: &mut impl BufRead) -> Result<u16, String> {
     let mut line = String::new();
     r.read_line(&mut line).map_err(|e| format!("Không đọc được phản hồi: {e}"))?;
@@ -739,7 +627,7 @@ pub struct Topology {
     pub supported: bool,
 }
 
-fn desktop_3p_dir() -> Option<PathBuf> {
+pub fn desktop_3p_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("CCGW_DESKTOP_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(d));
     }
@@ -753,7 +641,7 @@ fn desktop_3p_dir() -> Option<PathBuf> {
     None
 }
 
-fn official_dir() -> PathBuf {
+pub fn official_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("CCGW_DESKTOP_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(d).join("official/Claude-Official");
     }
@@ -977,23 +865,6 @@ pub fn login_path() -> &'static str {
     })
 }
 
-/// `CCGW_BIN` wins (tests point it at a fake), otherwise `ccgw` on the login PATH.
-pub fn ccgw_bin() -> Option<PathBuf> {
-    if let Some(b) = std::env::var_os("CCGW_BIN").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(b));
-    }
-    let names: &[&str] = if cfg!(windows) { &["ccgw.cmd", "ccgw.exe", "ccgw"] } else { &["ccgw"] };
-    for dir in std::env::split_paths(login_path()) {
-        for n in names {
-            let p = dir.join(n);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    None
-}
-
 type Runs = (PathBuf, Vec<String>);
 
 /// How to run a program that may be a script of node's: it and what goes before its arguments.
@@ -1046,32 +917,23 @@ pub fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
-pub fn ccgw_command(args: &[String]) -> Result<Command, String> {
-    let bin = ccgw_bin().ok_or("Không tìm thấy lệnh ccgw. Cài ccgw trước (xem README của ccgw).")?;
+/// A job for a process of its own: this program with `--ctl` (src/control). CCGW_BIN puts
+/// a stand-in there (tests).
+pub fn control_command(args: &[String]) -> Result<Command, String> {
+    let bin = match std::env::var_os("CCGW_BIN").filter(|v| !v.is_empty()) {
+        Some(b) => PathBuf::from(b),
+        None => std::env::current_exe().map_err(|e| e.to_string())?,
+    };
+    let english = crate::control::ENGLISH.load(std::sync::atomic::Ordering::Relaxed);
     let mut c = quiet(bin);
-    c.args(args)
-        .env("PATH", login_path())
-        .env("NO_COLOR", "1")
-        .env("FORCE_COLOR", "0")
-        .env("CCGW_NO_UPDATE_CHECK", "1")
-        .stdin(Stdio::null());
+    c.arg("--ctl").args(args).env("PATH", login_path()).env("CCGW_LANG", if english { "en" } else { "vi" }).stdin(Stdio::null());
     Ok(c)
 }
 
-/// Runs a quick, read-only ccgw command and returns (exit code, plain output).
-pub fn ccgw_capture(args: &[&str]) -> Result<(i32, String), String> {
-    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    let o = ccgw_command(&args)?.output().map_err(|e| e.to_string())?;
-    let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&o.stderr));
-    Ok((o.status.code().unwrap_or(-1), strip_ansi(&text)))
-}
-
-/// The CLI subcommands the window may run. Anything else is refused.
+/// The commands the window may run. Anything else is refused.
 pub fn allowed(args: &[String]) -> bool {
     const TOP: &[&str] = &[
-        "start", "stop", "restart", "rotate-key", "desktop", "connector", "permissions", "provider", "update",
-        "sync", "handoff", "credential", "version",
+        "start", "stop", "restart", "rotate-key", "desktop", "connector", "permissions", "provider", "sync", "handoff",
     ];
     args.first().is_some_and(|a| TOP.contains(&a.as_str()))
         && args.iter().all(|a| !a.contains('\0') && a.len() < 2048)
@@ -1096,12 +958,15 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
 
 // ------------------------------------------------------------------ tests
 
+/// Tests that set environment variables take turns.
+#[cfg(test)]
+pub static TEST_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
-    static ENV: Mutex<()> = Mutex::new(());
+    use super::TEST_ENV as ENV;
 
     fn temp_home(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("ccgw-panel-test-{tag}-{}", std::process::id()));
@@ -1183,43 +1048,6 @@ mod tests {
         assert_eq!(usage_since(24), (8, "{\"b\":1}\n".into(), true));
         std::env::remove_var("CCGW_HOME");
         let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn parses_connector_list() {
-        let text = "  clickup      https://mcp.clickup.com/mcp (OAuth) no prompts\n  atlassian    https://mcp.atlassian.com/v1/mcp (OAuth)\n  gmail        /opt/homebrew/bin/node /x/ccgw.mjs gmail mcp (local) no prompts\n  custom       https://x.dev/mcp \n\n  presets: clickup, linear, notion, figma-local\n";
-        let c = parse_connectors(text);
-        assert_eq!(c.len(), 4);
-        assert_eq!(c[0], Connector { name: "clickup".into(), target: "https://mcp.clickup.com/mcp".into(), kind: "oauth".into(), no_prompts: true });
-        assert!(!c[1].no_prompts);
-        assert_eq!(c[2].kind, "local");
-        assert_eq!(c[2].target, "/opt/homebrew/bin/node /x/ccgw.mjs gmail mcp");
-        assert_eq!(c[3].kind, "remote");
-        assert_eq!(parse_presets(text), vec!["clickup", "linear", "notion", "figma-local"]);
-        let empty = "Official Claude Desktop (/x/claude_desktop_config.json):\n  No local connectors. Add one with: ccgw connector add refigma --official\n\n  presets: a, b\n";
-        assert!(parse_connectors(empty).is_empty());
-    }
-
-    #[test]
-    fn parses_desktop_status() {
-        let s = parse_desktop("Claude Desktop: gateway mode  (profile: Claude Code (ccgw))\nOfficial Claude Desktop: ○ not running  (signed in)\n");
-        assert_eq!(s.mode, "gateway");
-        assert_eq!(s.profile.as_deref(), Some("Claude Code (ccgw)"));
-        assert_eq!(s.official_running, Some(false));
-        assert_eq!(s.official_signed_in, Some(true));
-        let s = parse_desktop("Claude Desktop: login mode (claude.ai account)\n");
-        assert_eq!(s.mode, "login");
-        assert_eq!(s.official_running, None);
-        let s = parse_desktop("Official Claude Desktop: ● running  (not signed in)");
-        assert_eq!(s.official_signed_in, Some(false));
-        assert_eq!(s.official_running, Some(true));
-        assert!(!parse_desktop("✗ Claude Desktop is only available on macOS and Windows.").supported);
-    }
-
-    #[test]
-    fn parses_permissions() {
-        assert!(parse_bypass_all("Permission prompts: bypassed for every connector (…)\n  a  no prompts"));
-        assert!(!parse_bypass_all("Permission prompts: on (ccgw permissions bypass to skip them)"));
     }
 
     #[test]
@@ -1309,25 +1137,6 @@ mod tests {
     }
 
     #[test]
-    fn runs_a_fake_ccgw() {
-        let _g = ENV.lock().unwrap();
-        let home = temp_home("bin");
-        let bin = home.join("ccgw");
-        std::fs::write(&bin, "#!/bin/sh\nprintf '\\033[32mok\\033[0m %s\\n' \"$*\"\necho \"color=$NO_COLOR\" >&2\nexit 3\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        std::env::set_var("CCGW_BIN", &bin);
-        let (code, out) = ccgw_capture(&["desktop", "status"]).unwrap();
-        assert_eq!(code, 3);
-        assert_eq!(out, "ok desktop status\ncolor=1\n");
-        std::env::remove_var("CCGW_BIN");
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
     fn reads_keys_from_env_files() {
         let t = "A=1\n# OPENAI_API_KEY=no\nMY_OPENAI_API_KEY=no\n  export OPENAI_API_KEY = \"sk-a b\" # c\nANTHROPIC_API_KEY=sk-ant-x#note\nQ='sk-q'\nE=\n";
         assert_eq!(env_value(t, "OPENAI_API_KEY").as_deref(), Some("sk-a b"));
@@ -1335,13 +1144,6 @@ mod tests {
         assert_eq!(env_value(t, "Q").as_deref(), Some("sk-q"));
         assert_eq!(env_value(t, "E").as_deref(), Some(""));
         assert_eq!(env_value(t, "NOPE"), None);
-    }
-
-    #[test]
-    fn parses_models() {
-        let v = parse_models("(node:1) Warning: x\n{\"slots\":[{\"id\":\"a\"}],\"models\":[\"m\"]}\n").unwrap();
-        assert_eq!(v["models"][0], "m");
-        assert!(parse_models("✗ Usage: ccgw provider status").is_err());
     }
 
     #[test]

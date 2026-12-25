@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod control;
 mod core;
 mod gateway;
 
@@ -101,37 +102,17 @@ async fn topology() -> Result<core::Topology, String> {
 
 #[tauri::command]
 async fn desktop_state() -> Result<core::DesktopState, String> {
-    blocking(|| core::ccgw_capture(&["desktop", "status"]).map(|(_, out)| core::parse_desktop(&out))).await?
+    blocking(control::desktop::state).await
 }
 
 #[tauri::command]
 async fn connectors(official: bool) -> Result<Value, String> {
-    blocking(move || {
-        let mut args = vec!["connector", "list"];
-        if official {
-            args.push("--official");
-        }
-        let (code, out) = core::ccgw_capture(&args)?;
-        if code != 0 {
-            return Err(out.trim().trim_start_matches("✗").trim().to_string());
-        }
-        let bypass_all = if official {
-            false
-        } else {
-            core::ccgw_capture(&["permissions"]).map(|(_, p)| core::parse_bypass_all(&p)).unwrap_or(false)
-        };
-        Ok(json!({
-            "items": core::parse_connectors(&out),
-            "presets": core::parse_presets(&out),
-            "bypassAll": bypass_all,
-        }))
-    })
-    .await?
+    blocking(move || control::connectors::view(official)).await
 }
 
 #[tauri::command]
 async fn source_models(provider: String) -> Result<Value, String> {
-    blocking(move || core::ccgw_capture(&["provider", "models", &provider, "--json"]).and_then(|(_, o)| core::parse_models(&o))).await?
+    blocking(move || control::provider::models(&provider)).await
 }
 
 /// The newer version found by the last check, waiting for a click.
@@ -149,10 +130,15 @@ async fn check_update(app: AppHandle) -> Result<Option<String>, String> {
 }
 
 /// Downloads that version, checks its signature, installs it and starts the app again.
-/// `update` events carry the percentage. The gateway is another process and keeps running.
+/// `update` events carry the percentage. The gateway is another process and keeps running,
+/// except on Windows, where it would lock the file to be replaced.
 #[tauri::command]
 async fn install_update(app: AppHandle) -> Result<(), String> {
     let update = app.state::<Pending>().0.lock().unwrap().clone().ok_or("Chưa có bản cập nhật nào để cài")?;
+    if cfg!(windows) && blocking(|| control::health(1000).is_some()).await? {
+        let _ = std::fs::write(core::home_dir().join("restart-gateway"), "");
+        blocking(control::stop).await??;
+    }
     let (mut got, mut shown) = (0u64, 0u64);
     let progress = app.clone();
     update
@@ -174,19 +160,16 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn cli_info(app: AppHandle) -> Result<Value, String> {
-    let panel = app.package_info().version.to_string();
-    blocking(move || {
-        let bin = core::ccgw_bin();
-        let version = core::ccgw_capture(&["--version"]).ok().map(|(_, o)| o.trim().to_string());
-        json!({ "bin": bin.map(|b| b.display().to_string()), "version": version, "panel": panel })
-    })
-    .await
+fn app_version() -> &'static str {
+    control::VERSION
 }
 
 #[tauri::command]
 async fn test_key(provider: String, key: Option<String>) -> Result<Value, String> {
-    blocking(move || core::test_provider(&provider, key.as_deref())).await?
+    if let Some(k) = key.as_deref() {
+        core::validate_key(&provider, k.trim())?;
+    }
+    blocking(move || control::provider::test(&provider, key.as_deref().map(str::trim))).await
 }
 
 /// Only when the key page asks; keys are never part of the polled snapshot.
@@ -231,7 +214,7 @@ fn open_path(path: String) -> Result<(), String> {
     std::process::Command::new(prog).arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// Runs `ccgw <args>` and streams its output as `job` events, then `job-done`.
+/// Runs a control command (src/control) and streams its output as `job` events, then `job-done`.
 #[tauri::command]
 fn run(app: AppHandle, jobs: tauri::State<'_, Jobs>, args: Vec<String>) -> Result<u64, String> {
     start_job(&app, &jobs, args)
@@ -240,11 +223,11 @@ fn run(app: AppHandle, jobs: tauri::State<'_, Jobs>, args: Vec<String>) -> Resul
 fn start_job(app: &AppHandle, jobs: &Jobs, args: Vec<String>) -> Result<u64, String> {
     trace(&format!("run {}", args.join(" ")));
     if !core::allowed(&args) {
-        return Err(format!("Lệnh không được phép: ccgw {}", args.join(" ")));
+        return Err(format!("Lệnh không được phép: {}", args.join(" ")));
     }
-    let mut cmd = core::ccgw_command(&args)?;
+    let mut cmd = core::control_command(&args)?;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("Không chạy được ccgw: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("Không chạy được lệnh: {e}"))?;
     let id = jobs.next.fetch_add(1, Ordering::Relaxed) + 1;
     let out = child.stdout.take().unwrap();
     let err = child.stderr.take().unwrap();
@@ -285,8 +268,7 @@ fn interrupt(child: &mut Child) -> bool {
     if cfg!(unix) {
         return std::process::Command::new("/bin/kill").args(["-INT", &pid]).status().is_ok_and(|s| s.success());
     }
-    // ccgw.cmd runs node as a child, which killing the .cmd alone would leave behind.
-    // The next ccgw command puts Desktop's mode back (releaseStaleModeHold).
+    // The next command or panel start puts Desktop's mode back (release_stale_mode_hold).
     core::quiet("taskkill").args(["/PID", &pid, "/T", "/F"]).status().is_ok_and(|s| s.success())
 }
 
@@ -336,6 +318,7 @@ struct TrayItems(Vec<MenuItem<tauri::Wry>>);
 /// The page owns language and theme; the window frame and the tray menu follow it.
 #[tauri::command]
 fn set_prefs(app: AppHandle, items: tauri::State<'_, TrayItems>, lang: String, theme: String) {
+    control::ENGLISH.store(lang == "en", Ordering::Relaxed);
     for (item, (_, vi, en)) in items.0.iter().zip(TRAY.iter().filter(|t| !t.0.is_empty())) {
         let _ = item.set_text(if lang == "en" { en } else { vi });
     }
@@ -396,38 +379,47 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// `ccgw-panel --selftest`: the backend calls the window makes, without a window,
-/// printed as JSON. Exit code 0 only if every call worked.
+/// `ccgw-panel --selftest`: the reads the window makes, without a window, as JSON.
 fn selftest() -> i32 {
     let t = std::time::Instant::now();
     let snap = core::snapshot();
-    let snap_ms = t.elapsed().as_secs_f64() * 1000.0;
-    let bin = core::ccgw_bin();
-    let version = core::ccgw_capture(&["--version"]);
-    let desktop = core::ccgw_capture(&["desktop", "status"]).map(|(_, o)| core::parse_desktop(&o));
-    let conn = core::ccgw_capture(&["connector", "list"]).map(|(_, o)| (core::parse_connectors(&o), core::parse_presets(&o)));
-    let (log_off, log) = core::log_tail(4096);
-    let ok = bin.is_some() && version.as_ref().is_ok_and(|(c, _)| *c == 0) && desktop.is_ok() && conn.is_ok();
+    let ms = (t.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
+    let (bytes, log) = core::log_tail(4096);
     let out = json!({
-        "ok": ok,
-        "snapshotMs": (snap_ms * 10.0).round() / 10.0,
+        "version": control::VERSION,
+        "snapshotMs": ms,
         "snapshot": { "running": snap.running, "version": snap.version, "port": snap.port, "provider": snap.provider,
                       "runningProvider": snap.running_provider, "sessions": snap.sessions, "warm": snap.warm,
                       "baseUrl": snap.base_url, "apiKeySet": !snap.api_key.is_empty() },
-        "ccgw": { "bin": bin.map(|b| b.display().to_string()), "version": version.map(|(_, v)| v.trim().to_string()).ok() },
-        "desktop": desktop.ok(),
+        "desktop": control::desktop::state(),
         "topology": core::topology(),
-        "connectors": conn.as_ref().ok().map(|(c, _)| c),
-        "presets": conn.as_ref().ok().map(|(_, p)| p),
-        "log": { "bytes": log_off, "lastLine": log.lines().last() },
+        "connectors": control::connectors::view(false),
+        "officialConnectors": control::connectors::view(true),
+        "log": { "bytes": bytes, "lastLine": log.lines().last() },
     });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
-    if ok { 0 } else { 1 }
+    0
+}
+
+/// A gateway of another version (from before an update) is renewed as soon as nobody uses
+/// it; one that was stopped for the update is started again.
+fn mind_the_gateway() {
+    control::desktop::release_stale_mode_hold();
+    let stopped = core::home_dir().join("restart-gateway");
+    if std::fs::remove_file(&stopped).is_ok() {
+        let _ = control::start(true);
+    }
+    while !control::renew_gateway() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
 }
 
 fn main() {
-    if std::env::args().any(|a| a == "--gateway") {
-        std::process::exit(gateway::run());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--gateway") => std::process::exit(gateway::run()),
+        Some("--ctl") => std::process::exit(control::main(&args[1..])),
+        _ => {}
     }
     if std::env::args().any(|a| a == "--selftest") {
         std::process::exit(selftest());
@@ -447,7 +439,7 @@ fn main() {
             desktop_state,
             connectors,
             source_models,
-            cli_info,
+            app_version,
             check_update,
             install_update,
             read_key,
@@ -467,6 +459,7 @@ fn main() {
             // Warm the login-shell PATH off the main thread so the first click is instant.
             std::thread::spawn(|| {
                 let _ = core::login_path();
+                mind_the_gateway();
             });
             Ok(())
         })

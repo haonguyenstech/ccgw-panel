@@ -5,7 +5,7 @@
 //! It takes over from the Node gateway (ccgw's src/server.mjs) with the same settings,
 //! address, key, log and usage file.
 
-mod apis;
+pub mod apis;
 pub mod codex;
 mod conversation;
 mod credential;

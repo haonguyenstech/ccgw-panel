@@ -1,6 +1,6 @@
 [package]
 name = "ccgw-panel"
-version = "0.1.1"
+version = "0.4.0"
 edition = "2021"
 description = "A small native control panel for the ccgw gateway"
 
@@ -15,11 +15,25 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 # The gateway (`ccgw-panel --gateway`). tokio and hyper are in the app already.
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "net", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "io-std", "net", "signal", "sync", "time"] }
 futures-util = { version = "0.3", default-features = false }
 sha2 = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "stream", "multipart", "form"] }
 getrandom = "0.4"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+# Copying chats between claude.ai and the gateway Desktop: its sealed cookies, signed logs
+# and SQLite files.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+aes = "0.8"
+aes-gcm = "0.10"
+cbc = { version = "0.1", features = ["alloc", "block-padding"] }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha1 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+rand = "0.9"
+rusqlite = { version = "0.37", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Wdk_System_Threading"] }

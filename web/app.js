@@ -26,7 +26,7 @@ const TWIN = { provider: 'account', account: 'provider' };
 const PROVIDER_LABEL = { claude: 'Claude Code', codex: 'Codex CLI', anthropic: 'Anthropic API', openai: 'OpenAI API', deepseek: 'DeepSeek' };
 // Sources that use a sign-in on this Mac instead of an API key.
 const SIGNED_IN = ['claude', 'codex'];
-const LOCAL_PRESETS = ['gmail', 'figma-local', 'refigma'];
+const LOCAL_PRESETS = ['gmail'];
 
 const MAC = /Mac/.test(navigator.platform);
 document.body.dataset.os = MAC ? 'mac' : 'other';
@@ -110,7 +110,7 @@ function setBusy(el, on) {
   el.setAttribute('aria-busy', String(on));
 }
 
-/** Runs `ccgw <args>` and resolves with { code, lines } when it exits. */
+/** Runs a control command (src-tauri/src/control) and resolves with { code, lines } when it exits. */
 async function run(args) {
   if (typeof args === 'string') args = args.split(' ');
   if (state.job && !state.job.done) {
@@ -137,7 +137,7 @@ async function run(args) {
   return result;
 }
 
-/** What a finished command did, in the app's language. Others show the CLI's own last line. */
+/** What a finished command did, in the app's language. Others show the command's own last line. */
 function doneText(args) {
   const [a, b, c] = args;
   if (a === 'start') return L`Đã bật ccgw`;
@@ -969,7 +969,6 @@ $('#rotateKey').onclick = async () => {
   }
   toast(L`Đã đổi API key và cập nhật Claude Desktop`);
 };
-$('#checkUpdate').onclick = () => run(['update', '--check']);
 $('#openConfig').onclick = () => state.snap && invoke('open_path', { path: state.snap.configPath.replace(/[\\/]config\.json$/, '') });
 
 // ---------------------------------------------------------------- provider
@@ -1524,14 +1523,12 @@ bindKeys();
     go(state.page); // the page makes its entrance as the splash lifts
     setTimeout(() => { el.hidden = true; }, 420);
   });
-  invoke('cli_info').then((i) => {
-    $('#cliInfo').textContent = i.bin ? `ccgw ${i.version || ''} · ${i.bin}` : L`Không tìm thấy lệnh ccgw`;
-    upd.version = i.panel || '';
+  invoke('app_version').then((v) => {
+    upd.version = v;
     drawUpdate();
     const last = store.get('version');
     if (last && upd.version && last !== upd.version) toast(L`Đã cập nhật CCGW Panel lên ${upd.version}`);
     if (upd.version) store.set('version', upd.version);
-    if (!i.bin) toast(L`Không tìm thấy lệnh ccgw trong PATH`, true);
   });
   setInterval(() => { if (!document.hidden) { refreshSnap(); refreshTopo(); refreshActivity(); } }, 2000);
   setTimeout(() => checkApp(true), 4000);
