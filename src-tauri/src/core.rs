@@ -674,13 +674,54 @@ fn desktop_procs() -> Option<(bool, bool)> {
     if std::env::var_os("CCGW_DESKTOP_DIR").is_some() {
         return Some((false, false)); // tests: never look at the real Desktop
     }
-    let out = Command::new("/usr/bin/pgrep").args(["-x", "Claude"]).output().ok()?;
-    let pids: Vec<String> = String::from_utf8_lossy(&out.stdout).split_whitespace().map(str::to_owned).collect();
-    if pids.is_empty() {
-        return Some((false, false));
+    let list: Vec<String> = mac::commands_of("Claude").into_iter().map(|(_, c)| c).collect();
+    Some(classify_desktop_procs(&list.join("\n"), &official_dir().display().to_string()))
+}
+
+/// The process list from the system itself: asked for every two seconds, starting `pgrep`
+/// and `ps` each time would cost far more than the answer.
+#[cfg(target_os = "macos")]
+pub mod mac {
+    use std::ffi::{c_int, c_void};
+
+    /// (pid, command line) of every process with this name.
+    pub fn commands_of(name: &str) -> Vec<(u32, String)> {
+        // SAFETY: the buffer is as long as we say; the call returns how many it filled in.
+        let pids = unsafe {
+            let room = libc::proc_listallpids(std::ptr::null_mut(), 0).max(0) as usize + 64;
+            let mut pids = vec![0 as libc::pid_t; room];
+            let n = libc::proc_listallpids(pids.as_mut_ptr().cast(), (room * size_of::<libc::pid_t>()) as c_int);
+            pids.truncate(n.max(0) as usize);
+            pids
+        };
+        pids.into_iter().filter(|p| *p > 0 && is_named(*p, name)).filter_map(|p| Some((p as u32, command(p)?))).collect()
     }
-    let ps = Command::new("/bin/ps").args(["-o", "pid=,command=", "-p", &pids.join(",")]).output().ok()?;
-    Some(classify_desktop_procs(&String::from_utf8_lossy(&ps.stdout), &official_dir().display().to_string()))
+
+    fn is_named(pid: libc::pid_t, name: &str) -> bool {
+        let mut buf = [0u8; 64];
+        // SAFETY: as above; it returns the length of the name.
+        let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast::<c_void>(), buf.len() as u32) };
+        n > 0 && &buf[..n as usize] == name.as_bytes()
+    }
+
+    /// KERN_PROCARGS2: the number of arguments, the program's path, padding, then the
+    /// arguments, each ended by a zero.
+    fn command(pid: libc::pid_t) -> Option<String> {
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut len = buf.len();
+        // SAFETY: `len` says how long the buffer is and comes back as what was written.
+        let ok = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) } == 0;
+        if !ok || len < 4 {
+            return None;
+        }
+        let count = i32::from_ne_bytes(buf[..4].try_into().ok()?).max(0) as usize;
+        let rest = &buf[4..len];
+        let path = rest.iter().position(|b| *b == 0)?;
+        let start = path + rest[path..].iter().position(|b| *b != 0)?;
+        let args: Vec<_> = rest[start..].split(|b| *b == 0).take(count).map(String::from_utf8_lossy).collect();
+        Some(args.join(" "))
+    }
 }
 
 /// Claude Desktop's processes, by the rules of platform.mjs: its data dir is on the
@@ -826,6 +867,10 @@ pub fn topology() -> Topology {
 pub fn login_path() -> &'static str {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| {
+        // The panel has asked already for the processes it starts.
+        if let Some(p) = std::env::var("CCGW_LOGIN_PATH").ok().filter(|p| !p.is_empty()) {
+            return p;
+        }
         let mut parts: Vec<String> = Vec::new();
         #[cfg(unix)]
         {
@@ -927,7 +972,7 @@ pub fn control_command(args: &[String]) -> Result<Command, String> {
     };
     let english = crate::control::ENGLISH.load(std::sync::atomic::Ordering::Relaxed);
     let mut c = quiet(bin);
-    c.arg("--ctl").args(args).env("PATH", login_path()).env("CCGW_LANG", if english { "en" } else { "vi" }).stdin(Stdio::null());
+    c.arg("--ctl").args(args).env("PATH", login_path()).env("CCGW_LOGIN_PATH", login_path()).env("CCGW_LANG", if english { "en" } else { "vi" }).stdin(Stdio::null());
     Ok(c)
 }
 
@@ -1145,6 +1190,18 @@ mod tests {
         assert_eq!(env_value(t, "Q").as_deref(), Some("sk-q"));
         assert_eq!(env_value(t, "E").as_deref(), Some(""));
         assert_eq!(env_value(t, "NOPE"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn finds_processes_by_their_exact_name() {
+        let mut c = Command::new("/bin/sleep").arg("20").spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let found = mac::commands_of("sleep");
+        assert!(found.contains(&(c.id(), "/bin/sleep 20".into())), "{found:?}");
+        assert!(mac::commands_of("slee").is_empty());
+        let _ = c.kill();
+        let _ = c.wait();
     }
 
     #[test]

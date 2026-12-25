@@ -217,7 +217,7 @@ pub fn start(soft: bool) -> Res {
     }
     let open = || std::fs::OpenOptions::new().append(true).create(true).open(&log).map_err(|e| format!("{}: {e}", log.display()));
     let mut cmd = Command::new(own_exe()?);
-    cmd.arg("--gateway").stdin(Stdio::null()).stdout(open()?).stderr(open()?).current_dir(core::home_dir()).env("PATH", core::login_path()).env_remove("CCGW_LANG");
+    cmd.arg("--gateway").stdin(Stdio::null()).stdout(open()?).stderr(open()?).current_dir(core::home_dir()).env("PATH", core::login_path()).env("CCGW_LOGIN_PATH", core::login_path()).env_remove("CCGW_LANG");
     // Its own group: whatever ends the panel leaves it running.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -226,7 +226,7 @@ pub fn start(soft: bool) -> Res {
     let mut child = cmd.spawn().map_err(|e| t(format!("Không chạy được gateway: {e}"), format!("Could not run the gateway: {e}")))?;
     let _ = std::fs::write(pid_file(), child.id().to_string());
     let mut up = false;
-    until(15_000, 100, || {
+    until(15_000, 40, || {
         up = health(500).is_some();
         up || child.try_wait().ok().flatten().is_some()
     });
@@ -252,7 +252,7 @@ pub fn stop() -> Res {
     if !asked && !cfg!(windows) {
         old.into_iter().for_each(|p| kill(p, false));
     }
-    if !until(if asked || !cfg!(windows) { 8000 } else { 0 }, 100, gone) {
+    if !until(if asked || !cfg!(windows) { 8000 } else { 0 }, 40, gone) {
         old.into_iter().for_each(|p| kill(p, true));
         until(3000, 100, gone);
     }

@@ -138,7 +138,7 @@ const EN = {
   // logs
   'Từng yêu cầu đi qua ccgw, cập nhật trực tiếp': 'Every request through ccgw, live', 'Loại nhật ký': 'Kind of log', 'Hệ thống': 'System', 'Lọc theo kết quả': 'Filter by result', 'Chỉ lỗi': 'Failed only', 'Tìm…': 'Search…', 'Tìm trong nhật ký': 'Search the logs',
   'Kết quả': 'Result', 'Thời gian': 'Duration', 'Lỗi {0}': 'Error {0}', 'Đã dừng giữa chừng': 'Stopped before the reply was complete', 'Token vào mới': 'New tokens in', 'Đọc từ cache': 'Read from cache', 'Ghi vào cache': 'Written to cache', 'Tốc độ': 'Speed', '{0} token/giây': '{0} tokens/s',
-  'Đang hiện {0} yêu cầu mới nhất trong {1}': 'Showing the latest {0} of {1} requests', 'Không có yêu cầu nào khớp.': 'No matching requests.', 'Chưa có yêu cầu nào được ghi lại.': 'No requests recorded yet.', 'Nguồn AI báo lỗi': 'The AI source reported an error',
+  'Không có yêu cầu nào khớp.': 'No matching requests.', 'Chưa có yêu cầu nào được ghi lại.': 'No requests recorded yet.', 'Nguồn AI báo lỗi': 'The AI source reported an error',
   'Tự cuộn': 'Follow', 'Xoá màn hình': 'Clear', 'Mở file': 'Open file', 'Chưa có dòng nào.': 'No lines yet.',
 
   // dialogs and notices

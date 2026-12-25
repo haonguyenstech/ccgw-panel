@@ -89,9 +89,14 @@ async fn test_key(id: &str, key: &str) -> Value {
 
 /// Whether the gateway can start on this source.
 pub fn ready(id: &str) -> Res {
-    if matches!(id, "claude" | "codex") {
-        let r = test(id, None);
-        return if r["ok"] == true { Ok(()) } else { Err(r["message"].as_str().unwrap_or("").into()) };
+    // Only what can be told at once. Asking Claude Code whether it is signed in takes up to
+    // some seconds, all with the gateway down; without a sign-in its replies say so.
+    match id {
+        "claude" if core::find_claude(path_of("claudePath").as_deref()).is_none() => return Err(t("Chưa cài Claude Code", "Claude Code CLI not found")),
+        "codex" if core::find_codex(path_of("codexPath").as_deref()).is_none() => return Err(t("Chưa cài Codex CLI (npm i -g @openai/codex)", "Codex CLI not found (install it with: npm i -g @openai/codex)")),
+        "codex" if !core::codex_signed_in() => return Err(t("Codex CLI chưa đăng nhập (chạy: codex login)", "Codex CLI is not signed in (run: codex login)")),
+        "claude" | "codex" => return Ok(()),
+        _ => {}
     }
     match core::read_api_key(id) {
         Some(_) => Ok(()),

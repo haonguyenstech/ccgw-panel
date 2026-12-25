@@ -178,9 +178,12 @@ document.addEventListener('click', async (e) => {
 
 // ---------------------------------------------------------------- snapshot / overview
 
-async function refreshSnap() {
+/** `quiet`: a look every now and then, which leaves the page alone when nothing changed. */
+async function refreshSnap(quiet = false) {
   try {
-    state.snap = await invoke('snapshot');
+    const snap = await invoke('snapshot'), sig = JSON.stringify(snap);
+    if (quiet && sig === state.sig) return;
+    [state.snap, state.sig] = [snap, sig];
   } catch (e) {
     console.error(e);
     return;
@@ -252,7 +255,7 @@ function renderDesk() {
 
 // ---------------------------------------------------------------- auto route
 
-const clock = (ms) => new Date(ms).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit', hour12: false });
+const clock = (ms) => timeOf(ms).slice(0, 5);
 const WHY = { limit: 'hết hạn mức', credit: 'hết tiền', auth: 'mất đăng nhập hoặc sai key', down: 'không phản hồi', model: 'không có model này' };
 const whyText = (r) => tr(WHY[r.why] || WHY.down);
 /** The source answering now: a stand-in while the chosen one rests. */
@@ -351,13 +354,14 @@ const IC = {
 };
 const topo = { t: null, signedIn: null, asked: 0, live: new Set(), sig: '' };
 
-async function refreshTopo() {
-  const was = topo.t?.officialRunning;
+async function refreshTopo(quiet = false) {
+  const was = topo.t?.officialRunning, before = topo.t && JSON.stringify(topo.t);
   try { topo.t = await invoke('topology'); } catch { return; }
   // Signing in or out happens in Claude's own window: look again when it opens or closes,
   // and now and then while it waits at the sign-in page.
   const waiting = topo.t.officialRunning && topo.signedIn === false && !signing && Date.now() - topo.asked > 8000;
   if ((was !== undefined && was !== topo.t.officialRunning) || waiting) refreshSignIn();
+  if (quiet && before === JSON.stringify(topo.t)) return;
   renderStatus();
   renderDesk();
   renderMap();
@@ -446,7 +450,8 @@ function branch(active, st) {
   const svg = (cls, body) => `<svg class="${cls}" viewBox="0 0 46 ${LANE_H}" width="46" height="${LANE_H}">${body}</svg>`;
   return `<div class="link branch ${st} gw" data-k="g2" data-to="${active}" style="grid-column:4;--i:1;height:${LANE_H}px" aria-hidden="true">
     ${svg('rest', SRC.map((id, i) => (i === n ? '' : `<path d="${path(i)}"/>`)).join(''))}
-    ${svg('act', `<path class="base" d="${path(n)}"/><path class="flow" d="${path(n)}"/><path class="head" d="${head(n)}"/><path class="dot" pathLength="100" d="${path(n)}"/>`)}
+    ${svg('act', `<path class="base" d="${path(n)}"/><path class="flow" d="${path(n)}"/><path class="head" d="${head(n)}"/>`)}
+    ${st === 'live' ? '<i class="packet"></i>' : ''}
     ${st === 'broken' ? `<span class="x" style="top:${(mid + y(n)) / 2}px">✕</span>` : ''}</div>`;
 }
 
@@ -531,7 +536,33 @@ function renderMap() {
     }
   });
   topo.live = now;
+  sendPackets(map);
 }
+
+/** The dot that travels a curved branch. As a list of places to be moved to, it is left to
+    the compositor; moving it along the path itself would repaint on every frame. */
+function sendPackets(map) {
+  const dot = $('.packet', map), path = $('.branch .flow', map);
+  topo.packet = null;
+  if (!dot || !path || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const length = path.getTotalLength(), steps = 16;
+  const frames = Array.from({ length: steps + 1 }, (_, i) => {
+    const t = i / steps, eased = t < 0.5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2, p = path.getPointAtLength(length * eased);
+    return { offset: t / 2, transform: `translate(${p.x}px, ${p.y}px)`, opacity: i === 0 || i === steps ? 0 : 1 };
+  });
+  topo.packet = dot.animate([...frames, { ...frames[steps], offset: 1 }], { duration: 2400, delay: 1200, iterations: Infinity });
+  if (away) topo.packet.pause();
+}
+
+// Nobody watches a window behind another: its endless animations stand still.
+let away = false;
+function setAway(on) {
+  away = on;
+  document.body.classList.toggle('away', on);
+  if (on) topo.packet?.pause(); else topo.packet?.play();
+}
+addEventListener('blur', () => setAway(true));
+addEventListener('focus', () => { setAway(false); if (state.snap) { refreshSnap(true); refreshTopo(true); refreshActivity(); } });
 
 $('#map').addEventListener('click', (e) => {
   const n = e.target.closest('[data-go], [data-src]');
@@ -706,7 +737,7 @@ const pgModel = makeSelect($('#pgModel'), { label: () => 'Model' });
 
 const pg = { msgs: [], busy: null, next: 0, from: '', stopped: false, loading: null, used: 0, last: null };
 const PG_TRY = ['Xin chào, bạn là model nào?', 'Viết một câu thơ về Hà Nội', '17 × 23 bằng bao nhiêu?'];
-const secs = (ms) => L`${(ms / 1000).toLocaleString(prefs.lang === 'en' ? 'en-US' : 'vi-VN', { maximumFractionDigits: 1 })} giây`;
+const secs = (ms) => L`${format(Intl.NumberFormat, { maximumFractionDigits: 1 }).format(ms / 1000)} giây`;
 
 async function loadPlayground() {
   const s = state.snap;
@@ -732,7 +763,7 @@ async function loadPlayground() {
           const [label, hint] = m.name.split(' · '); // "Opus 5.5 · OpenAI gpt-…"
           return { value: m.id, label, hint };
         }));
-      } catch (e) { pg.from = ''; toast(errText(e), true); }
+      } catch (e) { pg.from = state.sig = ''; toast(errText(e), true); } // asked for again at the next look
     }
   } else if (!$('#pgLog').childElementCount) renderEmpty();
 }
@@ -744,17 +775,32 @@ function renderEmpty() {
     ${up ? `<div class="pg-try">${PG_TRY.map(tr).map((t) => `<button type="button" data-try="${esc(t)}">${esc(t)}</button>`).join('')}</div>` : `<button class="primary" data-run="start">${L`Bật ccgw`}</button>`}</div>`;
 }
 
-/** The little Markdown models write: fenced code, `code`, **bold**, headings, bullets. */
-function markdown(text) {
-  const inline = (s) => esc(s).split(/(`[^`\n]+`)/).map((part, i) => (i % 2 ? `<code>${part.slice(1, -1)}</code>` : part.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>'))).join('');
-  return text.split(/^```(.*)$/m).map((part, i, all) => {
-    if (i % 4 === 1 || i % 4 === 3) return ''; // the fences themselves
-    if (i % 4 === 2) return `<div class="code"><div class="code-h"><span>${esc(all[i - 1].trim())}</span><button type="button" data-copy-code>${L`Sao chép`}</button></div><pre>${esc(part.replace(/^\n|\n$/g, ''))}</pre></div>`;
-    return part.split('\n').map((line) => {
-      const head = line.match(/^#{1,6}\s+(.*)/), item = line.match(/^(\s*)[-*]\s+(.*)/);
-      return head ? `<b class="h">${inline(head[1])}</b>` : item ? `${item[1]}• ${inline(item[2])}` : inline(line);
-    }).join('\n').replace(/^\n+|\n+$/g, '');
-  }).filter(Boolean).map((html) => (html.startsWith('<div class="code"') ? html : `<div class="para">${html}</div>`)).join('');
+/** The little Markdown models write: fenced code, `code`, **bold**, headings, bullets. Cut
+    into blocks, so that a reply coming in only redraws its last one. */
+function blocksOf(text) {
+  return text.split(/^```(.*)$/m).flatMap((part, i, all) => {
+    if (i % 4 === 1 || i % 4 === 3) return []; // the fences themselves
+    if (i % 4 === 2) return [{ lang: all[i - 1].trim(), text: part.replace(/^\n|\n$/g, '') }];
+    return part.split(/\n{2,}/).map((t) => t.replace(/^\n+|\n+$/g, '')).filter(Boolean).map((t) => ({ text: t }));
+  });
+}
+const inlineHtml = (s) => esc(s).split(/(`[^`\n]+`)/).map((part, i) => (i % 2 ? `<code>${part.slice(1, -1)}</code>` : part.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>'))).join('');
+function blockHtml({ lang, text }) {
+  if (lang !== undefined) return `<div class="code"><div class="code-h"><span>${esc(lang)}</span><button type="button" data-copy-code>${L`Sao chép`}</button></div><pre>${esc(text)}</pre></div>`;
+  return `<div class="para">${text.split('\n').map((line) => {
+    const head = line.match(/^#{1,6}\s+(.*)/), item = line.match(/^(\s*)[-*]\s+(.*)/);
+    return head ? `<b class="h">${inlineHtml(head[1])}</b>` : item ? `${item[1]}• ${inlineHtml(item[2])}` : inlineHtml(line);
+  }).join('\n')}</div>`;
+}
+const markdown = (text) => blocksOf(text).map(blockHtml).join('');
+/** Brings an element's blocks up to date, from the first that differs. */
+function drawBlocks(out, text) {
+  const blocks = blocksOf(text), keys = blocks.map((b) => (b.lang ?? '¶') + '\n' + b.text), old = out.keys || [];
+  let i = 0;
+  while (i < old.length && old[i] === keys[i]) i++;
+  while (out.childElementCount > i) out.lastElementChild.remove();
+  if (i < blocks.length) out.insertAdjacentHTML('beforeend', blocks.slice(i).map(blockHtml).join(''));
+  out.keys = keys;
 }
 
 function bubble(who, text) {
@@ -768,7 +814,7 @@ function bubble(who, text) {
 function say(el, text) {
   el.text = text;
   const out = $('.msg-text', el);
-  if (el.classList.contains('me')) out.textContent = text; else out.innerHTML = markdown(text);
+  if (el.classList.contains('me')) out.textContent = text; else drawBlocks(out, text);
 }
 const toEnd = () => { const l = $('#pgLog'); l.scrollTop = l.scrollHeight; };
 
@@ -1106,7 +1152,8 @@ async function loadKeys() {
 function loadProvider() {
   renderProvider();
   loadKeys();
-  for (const p of MAPPED) if (state.snap?.[p + 'Key']) loadMaps(p);
+  // Asking takes a moment (Codex is started for it), so a recent answer will do.
+  for (const p of MAPPED) if (state.snap?.[p + 'Key'] && !(Date.now() - maps[p].at < 300_000)) loadMaps(p);
 }
 
 async function loadMaps(p) {
@@ -1115,7 +1162,7 @@ async function loadMaps(p) {
   if (!m.data) hint.textContent = L`Đang lấy danh sách model…`;
   m.busy = invoke('source_models', { provider: p });
   let data;
-  try { data = await m.busy; } catch (e) { hint.textContent = errText(e); return; } finally { m.busy = null; }
+  try { data = await m.busy; m.at = data.error ? 0 : Date.now(); } catch (e) { hint.textContent = errText(e); return; } finally { m.busy = null; }
   drawMaps(p, data);
 }
 function drawMaps(p, data = maps[p].data) {
@@ -1406,7 +1453,7 @@ function setLang(lang) {
   renderMap();
   renderApply();
   renderAccount();
-  renderProvider();
+  if (state.page === 'provider') renderProvider();
   SRC.forEach(drawTest);
   MAPPED.forEach((p) => { if (maps[p].data) drawMaps(p); });
   drawSend();
@@ -1493,6 +1540,7 @@ $('#refresh').onclick = () => {
   b.classList.remove('spin-once');
   void b.offsetWidth;
   b.classList.add('spin-once');
+  MAPPED.forEach((p) => { maps[p].at = 0; });
   refreshAll();
   if (state.page === 'logs') loadLogs();
 };
@@ -1517,11 +1565,11 @@ bindKeys();
   const ready = Promise.all([refreshSnap(), refreshTopo()]);
   refreshActivity();
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  Promise.race([ready, wait(5000)]).then(() => wait(Math.max(0, 900 - (performance.now() - started)))).then(() => {
+  Promise.race([ready, wait(5000)]).then(() => wait(Math.max(0, 250 - (performance.now() - started)))).then(() => {
     const el = $('#splash');
     el.classList.add('leave');
     go(state.page); // the page makes its entrance as the splash lifts
-    setTimeout(() => { el.hidden = true; }, 420);
+    setTimeout(() => { el.hidden = true; }, 260);
   });
   invoke('app_version').then((v) => {
     upd.version = v;
@@ -1530,7 +1578,9 @@ bindKeys();
     if (last && upd.version && last !== upd.version) toast(L`Đã cập nhật CCGW Panel lên ${upd.version}`);
     if (upd.version) store.set('version', upd.version);
   });
-  setInterval(() => { if (!document.hidden) { refreshSnap(); refreshTopo(); refreshActivity(); } }, 2000);
+  // Behind another window a look every six seconds is plenty.
+  let ticks = 0;
+  setInterval(() => { if (!document.hidden && (!away || ++ticks % 3 === 0)) { refreshSnap(true); refreshTopo(true); refreshActivity(); } }, 2000);
   setTimeout(() => checkApp(true), 4000);
   setInterval(() => checkApp(true), 6 * 3_600_000);
   // Polling pauses while the window is hidden; catch up the moment it shows again.

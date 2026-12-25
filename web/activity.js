@@ -6,15 +6,27 @@
 // The numbers come from ~/.ccgw/usage.jsonl, where ccgw adds a line per request:
 // { at, provider, model, input, output, cacheRead, cacheWrite, ms, status, error? }
 
-const act = { rows: [], offset: 0, loaded: false, range: '7d', view: 'requests', only: 'all', sysOnly: 'all', open: new Set(), sig: '', logOffset: 0, logLines: [] };
+const act = { rows: [], offset: 0, loaded: false, range: '7d', view: 'requests', only: 'all', sysOnly: 'all', open: new Set(), logOffset: 0, logLines: [] };
 
 const locale = () => (prefs.lang === 'en' ? 'en-US' : 'vi-VN');
-const num = (n) => n.toLocaleString(locale());
+// Formatters are kept: making one for every value (what toLocaleString does) is what
+// made long lists slow to draw.
+const formats = new Map();
+function format(Kind, options) {
+  const key = Kind.name + locale() + JSON.stringify(options);
+  if (!formats.has(key)) formats.set(key, new Kind(locale(), options));
+  return formats.get(key);
+}
+const num = (n) => format(Intl.NumberFormat).format(n);
+const date = (d, options) => format(Intl.DateTimeFormat, options).format(d);
+const two = (n) => String(n).padStart(2, '0');
+/** 13:05:09, the same in both languages. */
+const timeOf = (ms) => { const d = new Date(ms); return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`; };
 /** 9,840 in full; 12.9K and 4.2M from ten thousand up. */
 function short(n) {
   if (n < 10_000) return num(n);
   const [by, unit] = n < 999_950 ? [1e3, 'K'] : n < 999_950_000 ? [1e6, 'M'] : [1e9, 'B'];
-  return (n / by).toLocaleString(locale(), { maximumFractionDigits: 1 }) + unit;
+  return format(Intl.NumberFormat, { maximumFractionDigits: 1 }).format(n / by) + unit;
 }
 const tokensIn = (r) => r.input + r.cacheRead + r.cacheWrite;
 const tokensAll = (r) => tokensIn(r) + r.output;
@@ -59,7 +71,7 @@ function renderToday() {
 
 /** The bars of a range: start times, and how to name one on the axis and in full. */
 function bucketsFor(range, rows) {
-  const now = new Date(), day = (d, o) => new Date(d).toLocaleDateString(locale(), o);
+  const now = new Date(), day = date;
   if (range === 'today') {
     const from = midnight();
     return { starts: Array.from({ length: 24 }, (_, h) => new Date(from).setHours(h)), axis: (t) => String(new Date(t).getHours()).padStart(2, '0') + 'h',
@@ -123,7 +135,7 @@ function renderUsage() {
   $('#uReq').textContent = num(all.requests);
   $('#uReqNote').textContent = [all.failed ? L`${num(all.failed)} lỗi` : L`không có lỗi`, all.moved && L`${num(all.moved)} lần đổi nguồn`].filter(Boolean).join(' · ');
   $('#uReqNote').classList.toggle('bad', !!all.failed);
-  $('#uTotalNote').textContent = L`từ ${new Date(rows[0].at).toLocaleDateString(locale())}`;
+  $('#uTotalNote').textContent = L`từ ${date(rows[0].at)}`;
 
   // Stacked in the fixed order of the sources, so a colour always means the same one.
   const bars = buckets.starts.map(() => ({}));
@@ -208,29 +220,35 @@ function requestRow(r) {
   const detail = !open ? '' : `<div class="rq-more">${bad ? `<p class="rq-err">${esc(friendly(r.error || '') || L`Nguồn AI báo lỗi`)}</p>${r.next ? `<p>${L`ccgw đã chuyển yêu cầu này sang ${esc(sourceName(r.next))}.`}</p>` : ''}<code>${esc(r.error || `HTTP ${r.status}`)}</code>` : stopped ? `<p>${tr(REASONS[499])}</p>` : ''}
     <dl><div><dt>${L`Token vào mới`}</dt><dd>${num(r.input)}</dd></div><div><dt>${L`Đọc từ cache`}</dt><dd>${num(r.cacheRead)}</dd></div><div><dt>${L`Ghi vào cache`}</dt><dd>${num(r.cacheWrite)}</dd></div><div><dt>${L`Token ra`}</dt><dd>${num(r.output)}</dd></div><div><dt>${L`Thời gian`}</dt><dd>${duration(r.ms)}</dd></div><div><dt>${L`Tốc độ`}</dt><dd>${r.output && r.ms ? L`${num(Math.round(r.output / (r.ms / 1000)))} token/giây` : '–'}</dd></div></dl></div>`;
   return `<div class="rq ${bad ? 'bad' : ''} ${open ? 'open' : ''}"><button class="rq-line" data-rq="${esc(id)}" aria-expanded="${open}">
-    <span class="rq-t">${new Date(r.at).toLocaleTimeString(locale(), { hour12: false })}</span>
+    <span class="rq-t">${timeOf(r.at)}</span>
     <span class="rq-st ${r.next ? 'moved' : bad ? 'bad' : stopped ? '' : 'ok'}">${r.next ? L`Đã đổi` : bad ? L`Lỗi ${r.status}` : stopped ? L`Đã dừng` : 'OK'}</span>
     <span class="rq-src">${swatch(r.provider)}${esc(sourceName(r.provider))}</span><span class="rq-m" title="${esc(r.model)}">${esc(r.model)}</span>
     <span class="rq-n">${short(tokensIn(r))}</span><span class="rq-n">${short(r.output)}</span><span class="rq-n">${duration(r.ms)}</span>
     <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>${detail}</div>`;
 }
-function renderRequests() {
-  const q = $('#logFilter').value.trim().toLowerCase();
-  const list = act.rows.filter((r) => (act.only !== 'bad' || isFailed(r)) && (!q || `${sourceName(r.provider)} ${r.model} ${r.status} ${r.next || ''} ${r.error || ''}`.toLowerCase().includes(q)));
+const PAGE = 60; // rows drawn at a time; the next ones come as the end of the list gets near
+const haystack = (r) => (r.text ??= `${sourceName(r.provider)} ${r.model} ${r.status} ${r.next || ''} ${r.error || ''}`.toLowerCase());
+function renderRequests(more = false) {
+  const q = $('#logFilter').value.trim().toLowerCase(), key = `${act.only} ${q}`;
+  act.shown = more ? act.shown + PAGE * 2 : key === act.key ? act.shown || PAGE : PAGE;
+  act.key = key;
   // In the order they finished: that is when their row appears.
-  const shown = list.slice(-300).reverse();
+  const shown = [];
+  let i = act.rows.length;
+  while (i > 0 && shown.length < act.shown) { const r = act.rows[--i]; if ((act.only !== 'bad' || isFailed(r)) && (!q || haystack(r).includes(q))) shown.push(r); }
+  const today = midnight(), yesterday = midnight(today - 1);
   let day = '', html = '';
   for (const r of shown) {
     const d = midnight(r.at);
     if (d !== day) {
       day = d;
-      html += `<div class="rq-day">${d === midnight() ? L`Hôm nay` : d === midnight(midnight() - 1) ? L`Hôm qua` : esc(new Date(d).toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' }))}</div>`;
+      html += `<div class="rq-day">${d === today ? L`Hôm nay` : d === yesterday ? L`Hôm qua` : esc(date(d, { weekday: 'long', day: 'numeric', month: 'long' }))}</div>`;
     }
     html += requestRow(r);
   }
-  if (list.length > shown.length) html += `<div class="rq-day">${L`Đang hiện ${num(shown.length)} yêu cầu mới nhất trong ${num(list.length)}`}</div>`;
   const none = act.rows.length ? L`Không có yêu cầu nào khớp.` : L`Chưa có yêu cầu nào được ghi lại.`;
   $('#reqRows').innerHTML = html || `<div class="empty">${act.loaded ? none : L`Đang tải…`}</div>`;
+  $('#reqMore').hidden = i === 0;
 }
 
 // ---------------------------------------------------------------- the gateway's own log
@@ -241,16 +259,38 @@ function logLevel(l) {
   if (/\b(warn|warning|retry|cancelled|interrupting|expired)\b/i.test(l)) return 'w';
   return '';
 }
+const LOG_PAGE = 300;
+function logRow(l) {
+  const at = /^\d{4}-\d\d-\d\dT[\d:.]+Z\s/.exec(l)?.[0], time = at && new Date(at.trim());
+  return `<div class="ln ${logLevel(l)}"><time${time ? ` title="${date(time, { dateStyle: 'medium' })}"` : ''}>${time ? timeOf(time) : ''}</time><span>${esc(at ? l.slice(at.length) : l)}</span></div>`;
+}
+const logShows = () => {
+  const q = $('#logFilter').value.trim().toLowerCase(), bad = act.sysOnly === 'bad';
+  return (l) => (!q || l.toLowerCase().includes(q)) && (!bad || logLevel(l) === 'e');
+};
+const logEnd = () => { if ($('#logFollow').checked) { const el = $('#log'); el.scrollTop = el.scrollHeight; } };
+/** The newest lines; older ones are added above as you scroll up to them. */
 function renderLog() {
-  const q = $('#logFilter').value.trim().toLowerCase();
-  const lines = act.logLines.filter((l) => (!q || l.toLowerCase().includes(q)) && (act.sysOnly !== 'bad' || logLevel(l) === 'e'));
+  const lines = act.logLines.filter(logShows());
+  act.logOlder = lines.slice(0, -LOG_PAGE);
+  $('#log').innerHTML = lines.slice(-LOG_PAGE).map(logRow).join('') || `<div class="empty">${L`Chưa có dòng nào.`}</div>`;
+  logEnd();
+}
+function olderLog() {
   const el = $('#log');
-  el.innerHTML = lines.slice(-1500).map((l) => {
-    const m = l.match(/^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s(.*)$/);
-    const time = m ? new Date(m[1]) : null;
-    return `<div class="ln ${logLevel(l)}"><time${time ? ` title="${esc(time.toLocaleString(locale()))}"` : ''}>${time ? time.toLocaleTimeString(locale(), { hour12: false }) : ''}</time><span>${esc(m ? m[2] : l)}</span></div>`;
-  }).join('') || `<div class="empty">${L`Chưa có dòng nào.`}</div>`;
-  if ($('#logFollow').checked) el.scrollTop = el.scrollHeight;
+  if (!act.logOlder?.length || el.scrollTop > 400) return;
+  const from = el.scrollHeight - el.scrollTop;
+  el.insertAdjacentHTML('afterbegin', act.logOlder.splice(-LOG_PAGE).map(logRow).join(''));
+  el.scrollTop = el.scrollHeight - from; // what was being read stays where it was
+}
+/** New lines go at the end; the rest of the list is left alone. */
+function appendLog(lines) {
+  const add = lines.filter(logShows()), el = $('#log');
+  if (!add.length) return;
+  $('.empty', el)?.remove();
+  el.insertAdjacentHTML('beforeend', add.map(logRow).join(''));
+  if ($('#logFollow').checked && el.childElementCount > LOG_PAGE * 3) renderLog(); // grown long: start over
+  else logEnd();
 }
 function pushLog(text, reset) {
   if (reset) act.logLines = [];
@@ -258,20 +298,23 @@ function pushLog(text, reset) {
   if (add.at(-1) === '') add.pop();
   act.logLines.push(...add);
   if (act.logLines.length > MAX_LOG) act.logLines = act.logLines.slice(-MAX_LOG);
+  return add;
 }
 async function pollLogs() {
   const [off, text, reset] = await invoke('log_since', { offset: act.logOffset });
   act.logOffset = off;
-  if (text || reset) { pushLog(text, reset); if (act.view === 'system') renderLog(); }
+  if (!text && !reset) return;
+  const add = pushLog(text, reset);
+  if (act.view !== 'system') return;
+  if (reset) renderLog(); else appendLog(add);
 }
 async function loadLogs() {
   showLogs(act.view);
   refreshActivity();
-  renderRequests();
   const [off, text] = await invoke('log_tail');
   act.logOffset = off;
   pushLog(text, true);
-  renderLog();
+  if (act.view === 'system') renderLog();
 }
 function showLogs(view) {
   act.view = view;
@@ -283,10 +326,9 @@ function showLogs(view) {
 }
 
 function redrawActivity() { // after a change of language
-  renderToday();
-  renderUsage();
-  renderRequests();
-  renderLog();
+  renderToday(); // the pages not on screen are drawn when they are opened
+  if (state.page === 'usage') renderUsage();
+  if (state.page === 'logs') showLogs(act.view);
 }
 
 function initActivity() {
@@ -315,7 +357,10 @@ function initActivity() {
     renderRequests();
     $$('[data-rq]', $('#reqRows')).find((b) => b.dataset.rq === id)?.focus({ preventScroll: true });
   });
-  $('#logFilter').oninput = () => (act.view === 'system' ? renderLog() : renderRequests());
+  let typing;
+  $('#logFilter').oninput = () => { clearTimeout(typing); typing = setTimeout(() => (act.view === 'system' ? renderLog() : renderRequests()), 60); };
+  new IntersectionObserver((seen) => { if (seen.some((x) => x.isIntersecting) && state.page === 'logs') renderRequests(true); }, { rootMargin: '700px' }).observe($('#reqMore'));
+  $('#log').addEventListener('scroll', olderLog, { passive: true });
   $('#logFollow').onchange = renderLog;
   $('#logClear').onclick = () => { act.logLines = []; renderLog(); };
   $('#logOpen').onclick = () => state.snap && invoke('open_path', { path: state.snap.configPath.replace(/config\.json$/, 'gateway.log') });

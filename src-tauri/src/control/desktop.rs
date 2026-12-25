@@ -140,20 +140,13 @@ fn procs() -> Vec<Proc> {
             })
             .collect();
     }
-    let pids: Vec<String> = text_of(Command::new("/usr/bin/pgrep").args(["-x", "Claude"]), 10).unwrap_or_default().split_whitespace().map(Into::into).collect();
-    if pids.is_empty() {
-        return vec![];
+    #[cfg(target_os = "macos")]
+    {
+        let own = format!("--user-data-dir={}", official_dir().display());
+        return core::mac::commands_of("Claude").into_iter().map(|(pid, command)| Proc { pid, official: command.contains(&own), dir: String::new() }).collect();
     }
-    let dir = official_dir().display().to_string();
-    let own = format!("--user-data-dir={dir}");
-    text_of(Command::new("/bin/ps").args(["-o", "pid=,command=", "-p", &pids.join(",")]), 10)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let (pid, command) = l.trim().split_once(' ')?;
-            Some(Proc { pid: pid.parse().ok()?, official: command.contains(&own), dir: String::new() })
-        })
-        .collect()
+    #[cfg(not(target_os = "macos"))]
+    vec![]
 }
 
 fn pids(official: bool) -> Vec<u32> {

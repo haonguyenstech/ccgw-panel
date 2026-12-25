@@ -145,11 +145,11 @@ h2 { margin: 0; font-size: 13px; font-weight: 620; }
 .scroll { flex: 1; min-height: 0; overflow: auto; padding: 4px 28px 28px; }
 .page { display: none; flex-direction: column; gap: 14px; }
 /* cards arrive one after another */
-.page.on > * { animation: rise .42s var(--ease) backwards; }
-.page.on > :nth-child(2) { animation-delay: 45ms; }
-.page.on > :nth-child(3) { animation-delay: 90ms; }
-.page.on > :nth-child(4) { animation-delay: 135ms; }
-.page.on > :nth-child(n+5) { animation-delay: 180ms; }
+.page.on > * { animation: rise .28s var(--ease) backwards; }
+.page.on > :nth-child(2) { animation-delay: 25ms; }
+.page.on > :nth-child(3) { animation-delay: 45ms; }
+.page.on > :nth-child(4) { animation-delay: 65ms; }
+.page.on > :nth-child(n+5) { animation-delay: 80ms; }
 .page.on { display: flex; }
 /* transform only: if the window is occluded the animation can freeze on its first
    frame, and content must never be stuck invisible */
@@ -194,10 +194,14 @@ button:disabled { opacity: .45; pointer-events: none; }
 .ring { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--hover); flex: none; }
 .ring span { width: 14px; height: 14px; border-radius: 50%; background: var(--faint); }
 .ring.on { background: var(--ok-soft); }
-.ring.on span { background: var(--ok); animation: pulse 2.4s ease-in-out infinite; }
+.ring.on span { position: relative; background: var(--ok); }
+.ring.on span::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--ok); opacity: 0; animation: pulse 2.4s ease-out infinite; }
 .ring.off { background: var(--bad-soft); }
 .ring.off span { background: var(--bad); }
-@keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 var(--ok-soft); } 50% { box-shadow: 0 0 0 7px var(--ok-soft); } }
+/* Endless animations only move and fade: the compositor does that alone. A colour, a size or
+   a shadow would repaint on every frame, which kept a whole core half busy. */
+@keyframes pulse { 0% { opacity: .35; transform: scale(1); } 70%, 100% { opacity: 0; transform: scale(2.1); } }
+.away :is(.ring.on span, .link.live)::after, .away .link.live::before { animation-play-state: paused; }
 .hero-title { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }
 .hero-meta { color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
 .hero-actions { display: flex; gap: 8px; flex: none; }
@@ -359,7 +363,8 @@ input::placeholder { color: var(--faint); }
 .rq-more dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 6px 0 0; }
 .rq-more dt { color: var(--muted); font-size: 11.5px; }
 .rq-more dd { margin: 1px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
-.log { flex: 1; min-height: 0; overflow: auto; padding: 8px 0; font: 11.5px/1.55 var(--mono); user-select: text; -webkit-user-select: text; }
+.log { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 8px 0; font: 11.5px/1.55 var(--mono); user-select: text; -webkit-user-select: text; }
+.rq { content-visibility: auto; contain-intrinsic-size: auto 36px; } #reqMore { height: 1px; }
 .ln { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 12px; padding: 2px 18px; }
 .ln:hover { background: var(--hover); }
 .ln time { color: var(--faint); }
@@ -518,22 +523,21 @@ button.node:hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--
 .link.broken::after { color: var(--bad); }
 .link.live .wire { background: var(--lc-soft); box-shadow: inset 0 0 0 1px var(--lc-soft); }
 .link.live::after { color: var(--lc); }
-/* the moving dashes: traffic flowing left to right */
+/* the dashes of a live wire */
 .link.live .wire::before {
   content: ""; position: absolute; inset: 0; border-radius: 2px;
   background: repeating-linear-gradient(90deg, var(--lc) 0 7px, transparent 7px 14px);
-  background-size: 14px 2px; animation: flow .7s linear infinite;
 }
-/* a packet hopping along the chain, one wire after another */
-.link.live .wire::after {
-  content: ""; position: absolute; top: 50%; left: 0; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%;
-  background: var(--lc); box-shadow: 0 0 0 3px var(--lc-soft);
+/* a packet hopping along the chain, one wire after another: a layer as long as the wire
+   with the dot at its left end, moved by its own length */
+.link.live:not(.branch)::before {
+  content: ""; position: absolute; top: 50%; left: 3px; right: 3px; height: 14px; margin-top: -7px; pointer-events: none;
+  background: radial-gradient(circle 7px at 0 50%, var(--lc) 0 4px, var(--lc-soft) 4.5px 6.5px, transparent 7px);
   opacity: 0; animation: hop 2.4s ease-in-out infinite; animation-delay: calc(var(--i) * 1.2s);
 }
-.lane > .link.live[style*="2 / 5"] .wire::after { animation-name: hop-long; }
-@keyframes flow { to { background-position: 14px 0; } }
-@keyframes hop { 0% { left: 0; opacity: 0; } 6% { opacity: 1; } 45% { opacity: 1; } 50% { left: 100%; opacity: 0; } 100% { left: 100%; opacity: 0; } }
-@keyframes hop-long { 0% { left: 0; opacity: 0; } 6% { opacity: 1; } 90% { opacity: 1; } 100% { left: 100%; opacity: 0; } }
+.lane > .link.live[style*="2 / 5"]::before { animation-name: hop-long; }
+@keyframes hop { 0% { transform: none; opacity: 0; } 6%, 45% { opacity: 1; } 50%, 100% { transform: translateX(100%); opacity: 0; } }
+@keyframes hop-long { 0% { transform: none; opacity: 0; } 6%, 90% { opacity: 1; } 100% { transform: translateX(100%); opacity: 0; } }
 
 .lbl {
   position: absolute; left: 50%; top: -9px; transform: translateX(-50%); white-space: nowrap; font-size: 10.5px; color: var(--faint);
@@ -554,11 +558,9 @@ button.node:hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--
 .branch.broken .act { color: var(--bad); }
 .branch .base { stroke-dasharray: 4 4; }
 .branch.live .base { stroke: var(--lc-soft); stroke-dasharray: none; }
-.branch .flow, .branch .dot { display: none; }
-.branch.live .flow { display: inline; stroke-dasharray: 7 7; animation: branch-flow .7s linear infinite; }
-.branch.live .dot { display: inline; stroke-width: 8; stroke-dasharray: .01 200; opacity: 0; animation: branch-dot 2.4s ease-in-out 1.2s infinite; }
-@keyframes branch-flow { to { stroke-dashoffset: -14; } }
-@keyframes branch-dot { 0% { stroke-dashoffset: 0; opacity: 0; } 6%, 45% { opacity: 1; } 50%, 100% { stroke-dashoffset: -100; opacity: 0; } }
+.branch .flow { display: none; }
+.branch.live .flow { display: inline; stroke-dasharray: 7 7; }
+.packet { position: absolute; left: -7px; top: -7px; width: 14px; height: 14px; opacity: 0; pointer-events: none; background: radial-gradient(circle, var(--lc) 0 4px, var(--lc-soft) 4.5px 6.5px, transparent 7px); }
 .branch.connecting .act { animation: draw .45s ease-out .28s both; }
 
 /* just connected: wires draw in hop by hop, then the node they reach lights up */
@@ -578,7 +580,7 @@ button.node:hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--
 
 @media (max-width: 820px) { .lbl { display: none; } .link.broken .lbl { display: block; } }
 @media (prefers-reduced-motion: reduce) {
-  .link.live .wire::before, .link.live .wire::after, .link.connecting .wire, .node.lit { animation: none; }
+  .link.live::before, .link.connecting .wire, .node.lit { animation: none; }
 }
 
 /* ---------------- add a key */
@@ -614,7 +616,7 @@ button.node:hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--
 .msg.ai .msg-text { padding-top: 4px; }
 .msg.me .msg-text { padding: 8px 14px; border-radius: 16px 16px 5px 16px; background: var(--accent-soft); white-space: pre-wrap; }
 .msg.unsent .msg-text { opacity: .6; }
-.para { white-space: pre-wrap; } .para + *, .code + * { margin-top: 10px; }
+.para { white-space: pre-wrap; } .para + *, .code + * { margin-top: 12px; }
 .para .h { font-size: 14px; }
 .para code { padding: 1px 5px; border-radius: 5px; background: var(--hover); }
 .code { border-radius: 10px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
@@ -712,7 +714,7 @@ input.mono::placeholder { font-family: var(--mono); }
 /* ---------------- loading page: the logo draws itself, then traffic runs through it */
 .splash {
   position: fixed; inset: 0; z-index: 60; display: grid; place-content: center; justify-items: center; background: var(--bg);
-  transition: opacity .34s var(--ease), transform .42s var(--ease);
+  transition: opacity .22s var(--ease), transform .26s var(--ease);
 }
 .splash.leave { opacity: 0; transform: scale(1.04); pointer-events: none; }
 .splash-mark { width: 84px; height: 84px; border-radius: 24px; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); animation: popin .5s var(--settle); }
