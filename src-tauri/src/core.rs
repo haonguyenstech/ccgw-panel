@@ -22,7 +22,7 @@ pub fn home_dir() -> PathBuf {
     user_home().join(".ccgw")
 }
 
-fn user_home() -> PathBuf {
+pub fn user_home() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -62,6 +62,26 @@ pub fn read_config() -> Map<String, Value> {
         }
     }
     cfg
+}
+
+/// Makes the gateway's own key on the very first run, leaving other settings alone.
+pub fn ensure_api_key() -> Result<(), String> {
+    let mut cfg = match std::fs::read_to_string(config_file()) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(Value::Object(m)) => m,
+            // Never write over settings we merely failed to read.
+            _ => return Err(format!("{} is not valid JSON", config_file().display())),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(e) => return Err(format!("{}: {e}", config_file().display())),
+    };
+    if str_of(&cfg, "apiKey").is_some() {
+        return Ok(());
+    }
+    cfg.insert("apiKey".into(), format!("sk-ccgw-{}", crate::gateway::random_hex()).into());
+    std::fs::create_dir_all(home_dir()).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())? + "\n";
+    write_private(&config_file(), text.as_bytes())
 }
 
 fn str_of<'a>(cfg: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -966,6 +986,35 @@ pub fn ccgw_bin() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// How to run the user's own Claude Code (kept current by its updater): the program and
+/// what goes before its arguments. `chosen` is config.json's claudePath.
+pub fn find_claude(chosen: Option<&str>) -> Option<(PathBuf, Vec<String>)> {
+    let dirs = || std::env::split_paths(login_path());
+    // An npm install can end in a script, which node runs.
+    let runs = |p: PathBuf| -> Option<(PathBuf, Vec<String>)> {
+        if p.extension().is_none_or(|e| e != "js" && e != "mjs") {
+            return Some((p, vec![]));
+        }
+        let node = dirs().map(|d| d.join(if cfg!(windows) { "node.exe" } else { "node" })).find(|n| n.is_file())?;
+        Some((node, vec![p.display().to_string()]))
+    };
+    if let Some(p) = chosen {
+        return runs(p.into());
+    }
+    if !cfg!(windows) {
+        return dirs().map(|d| d.join("claude")).find(|p| p.is_file()).and_then(runs);
+    }
+    // Only a real .exe can be started directly; behind npm's .cmd is the package.
+    let exe = dirs().map(|d| d.join("claude.exe")).chain([user_home().join(".local/bin/claude.exe")]).find(|p| p.is_file());
+    let package = || {
+        dirs()
+            .filter(|d| d.join("claude.cmd").is_file())
+            .flat_map(|d| ["bin/claude.exe", "claude.exe", "cli.js"].map(|f| d.join("node_modules/@anthropic-ai/claude-code").join(f)))
+            .find(|p| p.is_file())
+    };
+    exe.or_else(package).and_then(runs)
 }
 
 /// A command that does not flash a console window on Windows.

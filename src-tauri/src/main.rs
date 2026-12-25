@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod core;
+mod gateway;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -425,6 +426,9 @@ fn selftest() -> i32 {
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--gateway") {
+        std::process::exit(gateway::run());
+    }
     if std::env::args().any(|a| a == "--selftest") {
         std::process::exit(selftest());
     }

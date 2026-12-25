@@ -68,3 +68,9 @@ shell for its PATH once and finds `ccgw` and `node` there.
   instead of hiding on close.
 - WKWebView pauses timers and painting while the window is occluded (another Space, display
   asleep). Run GUI tests with the display awake and the window on screen.
+
+## Gateway viết bằng Rust (đang chuyển, chưa nối vào giao diện)
+
+`ccgw-panel --gateway` chạy gateway không cần Node, cùng `~/.ccgw`, cổng, key, log và `usage.jsonl` với CLI ccgw. Hiện chỉ có nguồn Claude Code; nguồn khác và auto route bị từ chối khi khởi động. Code ở `src-tauri/src/gateway/`.
+
+Kiểm tra: `cargo test`, rồi `node test/gateway.mjs` (dùng `claude` giả, không tốn quota).
