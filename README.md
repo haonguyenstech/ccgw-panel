@@ -73,6 +73,8 @@ and `codex` there.
 - `node test/gateway.mjs`: the gateway and every source against stand-ins for Claude Code, Codex and the APIs.
 - `node test/control.mjs`: the commands against a copy of Desktop's folders and stand-ins for claude.ai and
   Google. Neither uses a login or quota, and nothing real is touched.
+- `node test/perf.mjs`: how smooth the window is with 20,000 requests on a processor slowed four times (Edge, no window).
+  Endless animations may only use `transform` and `opacity`: anything else repaints on every frame.
 - `ccgw-panel --selftest` prints the reads the window makes as JSON.
 - `CCGW_HOME=<dir>` uses another settings folder, `CCGW_DESKTOP_DIR=<dir>` another Claude Desktop folder (the
   real one is then left alone), `CCGW_BIN=<path>` another program for the jobs. `CCGW_DEBUG=1` logs what
