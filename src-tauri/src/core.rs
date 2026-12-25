@@ -659,6 +659,7 @@ pub fn desktop_mode() -> String {
 }
 
 /// Splits `ps -o pid=,command=` lines of Claude processes into (gateway, official).
+#[cfg(any(target_os = "macos", test))]
 pub fn classify_desktop_procs(ps: &str, official_dir: &str) -> (bool, bool) {
     let flag = format!("--user-data-dir={official_dir}");
     let (mut main, mut official) = (false, false);

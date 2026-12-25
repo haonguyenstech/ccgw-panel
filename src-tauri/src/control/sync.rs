@@ -45,6 +45,7 @@ pub fn write_json(path: &Path, value: &Value) -> R<()> {
     fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+#[cfg_attr(windows, allow(unused_variables))]
 fn set_private(path: &Path) {
     #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600)); }
 }
@@ -740,6 +741,12 @@ pub fn official_skills(official: &Path) -> Vec<(String, PathBuf)> {
         }
     }
     vec![]
+}
+
+#[cfg(test)]
+fn installed_skills(store: &Store) -> HashSet<String> {
+    fs::read_dir(store.base.join("cowork_plugins/marketplaces").join(UPLOADS).join(PLUGIN).join("skills"))
+        .map(|r| r.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default()
 }
 
 /// The skills as one locally uploaded plugin, enabled in the gateway Desktop.
