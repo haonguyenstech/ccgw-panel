@@ -92,6 +92,18 @@ try {
     await sleep(process.env.SHOTS ? 500 : 0);
     await shot(p);
   }
+  // The same menu entry again and again: nothing may move or load.
+  const again = await run(`${HELP} const b = document.querySelector('.nav [data-page=usage]'), page = document.querySelector('#page-usage'); b.click(); await wait(700);
+    let entrances = 0, changes = 0; const n = JSON.stringify(window.calls), on = () => entrances++;
+    page.addEventListener('animationstart', on); const seen = new MutationObserver((l) => (changes += l.length)); seen.observe(page, { subtree: true, childList: true, attributes: true });
+    for (let i = 0; i < 12; i++) { b.click(); await wait(60); }
+    page.removeEventListener('animationstart', on); seen.disconnect(); return [entrances, changes, n === JSON.stringify(window.calls) ? 0 : 1];`);
+  note('same menu entry 12 times: entrances played again', again[0], 0, '');
+  note('same menu entry 12 times: changes to the page', again[1], 0, '');
+  const hop = await run(`${HELP} await wait(600); let n = 0; const on = () => n++; document.addEventListener('animationstart', on);
+    for (let i = 0; i < 12; i++) { document.querySelector('.nav [data-page=' + (i % 2 ? 'usage' : 'provider') + ']').click(); await wait(60); }
+    document.removeEventListener('animationstart', on); await wait(600); const cards = document.querySelector('#page-provider').childElementCount; return [n, cards];`);
+  note('from menu to menu 12 times fast: entrances after the first', Math.max(0, hop[0] - hop[1]), 0, '');
   await run(`document.querySelector('.nav [data-page=logs]').click()`);
   await sleep(400);
   const rows = await run(`${HELP} const box = document.querySelector('#reqRows').closest('.reqs'), n = () => document.querySelectorAll('#reqRows .rq').length, a = n();

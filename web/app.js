@@ -1383,9 +1383,16 @@ function drawTitle() {
   [$('#title').textContent, $('#subtitle').textContent] = PAGES[state.page][state.scope].map(tr);
 }
 
-function go(page) {
+/** `fresh`: draw and enter again even when the page is on screen already. */
+function go(page, fresh = false) {
   const text = PAGES[page]?.[state.scope];
   if (!text) return;
+  // Pressed again on its own page: nothing to load or to animate, only back to the top.
+  if (!fresh && state.page === page && $('#page-' + page).classList.contains('on')) return $('.scroll').scrollTo({ top: 0, behavior: 'smooth' });
+  // Going quickly from page to page, entrances cut off half way would only flicker.
+  const now = performance.now();
+  $('.scroll').classList.toggle('still', !fresh && now - state.wentAt < 450);
+  state.wentAt = now;
   state.page = page;
   closePop();
   $$('.nav button').forEach((b) => {
@@ -1394,7 +1401,7 @@ function go(page) {
   });
   $('.nav').style.setProperty('--i', pagesNow().indexOf(page));
   $$('.page').forEach((p) => p.classList.remove('on'));
-  void document.body.offsetWidth; // lets the same page play its entrance again
+  if (fresh) void document.body.offsetWidth; // lets the same page play its entrance again
   $('#page-' + page).classList.add('on');
   drawTitle();
   $('.scroll').scrollTop = 0;
@@ -1430,7 +1437,7 @@ function setScope(scope) {
   });
   renderStatus();
   renderMap();
-  go(pages.includes(state.page) ? state.page : pages.includes(TWIN[state.page]) ? TWIN[state.page] : 'overview');
+  go(pages.includes(state.page) ? state.page : pages.includes(TWIN[state.page]) ? TWIN[state.page] : 'overview', true);
 }
 // ---- theme and language
 
@@ -1568,7 +1575,7 @@ bindKeys();
   Promise.race([ready, wait(5000)]).then(() => wait(Math.max(0, 250 - (performance.now() - started)))).then(() => {
     const el = $('#splash');
     el.classList.add('leave');
-    go(state.page); // the page makes its entrance as the splash lifts
+    go(state.page, true); // the page makes its entrance as the splash lifts
     setTimeout(() => { el.hidden = true; }, 260);
   });
   invoke('app_version').then((v) => {

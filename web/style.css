@@ -146,6 +146,7 @@ h2 { margin: 0; font-size: 13px; font-weight: 620; }
 .page { display: none; flex-direction: column; gap: 14px; }
 /* cards arrive one after another */
 .page.on > * { animation: rise .28s var(--ease) backwards; }
+.still .page.on > * { animation: none; }
 .page.on > :nth-child(2) { animation-delay: 25ms; }
 .page.on > :nth-child(3) { animation-delay: 45ms; }
 .page.on > :nth-child(4) { animation-delay: 65ms; }
