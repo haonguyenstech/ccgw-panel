@@ -127,12 +127,12 @@ const EN = {
   'Thống kê': 'Usage', 'Token và số yêu cầu đã đi qua ccgw': 'Tokens and requests that went through ccgw', 'Token hôm nay': 'Tokens today', 'Khoảng thời gian': 'Time range',
   'Hôm nay': 'Today', 'Hôm qua': 'Yesterday', '7 ngày': '7 days', '30 ngày': '30 days', 'Tất cả': 'All',
   'ccgw đang chạy bản cũ nên chưa đếm token. Khởi động lại để bắt đầu đếm.': 'ccgw is running an older version that does not count tokens. Restart it to start counting.',
-  'Tổng token': 'Total tokens', 'Token vào': 'Tokens in', 'Token ra': 'Tokens out', 'Yêu cầu': 'Requests', 'Token theo thời gian': 'Tokens over time', 'Xem dạng bảng': 'Show as a table', 'Theo nguồn': 'By source', 'Theo model': 'By model',
+  'Token mới': 'New tokens', 'Token ra': 'Tokens out', 'Yêu cầu': 'Requests', 'Token theo thời gian': 'Tokens over time', 'Xem dạng bảng': 'Show as a table', 'Theo nguồn': 'By source', 'Theo model': 'By model',
   'Số liệu lấy từ phản hồi của từng nguồn và chỉ lưu trên máy này. ccgw không lưu nội dung chat.': 'The numbers come from each source’s replies and stay on this computer. ccgw does not keep the text of your chats.',
   'Không có yêu cầu nào trong khoảng này': 'No requests in this range', 'Chưa có số liệu': 'No numbers yet', 'Chọn khoảng dài hơn để xem.': 'Pick a longer range.',
   'ccgw đếm token từ phiên bản này trở đi. Gửi một tin nhắn là có số ngay.': 'ccgw counts tokens from this version on. Send a message and the numbers show up.', 'Mở Playground': 'Open Playground',
-  '{0}% lấy từ cache': '{0}% from cache', 'không dùng cache': 'no cache used', '{0} mỗi yêu cầu': '{0} per request', '{0} lỗi': '{0} failed', 'không có lỗi': 'none failed', 'từ {0}': 'since {0}',
-  'Giờ': 'Time', 'Ngày': 'Date', 'Tổng': 'Total', 'Vào': 'In', 'Ra': 'Out', 'Từ cache': 'From cache', 'Tỉ lệ': 'Share', 'Nguồn': 'Source', 'Không có yêu cầu': 'No requests',
+  'thêm {0} đọc lại từ cache': 'plus {0} read back from cache', 'Phần hội thoại cũ gửi lại ở mỗi bước, giá khoảng 1/10. Không tính vào tổng.': 'The earlier conversation, sent again at each step for about a tenth of the price. Not part of the total.', 'không dùng cache': 'no cache used', '{0} mỗi yêu cầu': '{0} per request', '{0} lỗi': '{0} failed', 'không có lỗi': 'none failed', 'từ {0}': 'since {0}',
+  'Giờ': 'Time', 'Ngày': 'Date', 'Tổng': 'Total', 'Vào': 'In', 'Ra': 'Out', 'Tỉ lệ': 'Share', 'Nguồn': 'Source', 'Không có yêu cầu': 'No requests',
   'Token theo thời gian, dùng phím mũi tên để xem từng cột': 'Tokens over time, use the arrow keys to read each bar',
 
   // logs

@@ -7,26 +7,80 @@ use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-/// What a source knows better than its reply says.
+/// Input, output, cache read, cache write.
+pub type Tokens = [u64; 4];
+
 #[derive(Clone, Default)]
-pub struct Facts(Arc<Mutex<(Option<String>, Option<[u64; 4]>)>>);
+struct Known {
+    model: Option<String>,
+    spent: Option<Tokens>,
+    row: Option<(u64, String, Tokens)>,
+}
+
+/// What a source knows better than its reply says, and what was written down in the end.
+#[derive(Clone, Default)]
+pub struct Facts(Arc<Mutex<Known>>);
 
 impl Facts {
     /// The model that really answers.
     pub fn answered_by(&self, model: &str) {
-        super::lock(&self.0).0 = Some(model.into());
+        super::lock(&self.0).model = Some(model.into());
     }
 
     /// Adds to the tokens this request used, where they differ from the reply's.
     pub fn spent(&self, input: u64, output: u64, cache_read: u64) {
         let mut f = super::lock(&self.0);
-        let t = f.1.get_or_insert([0; 4]);
+        let t = f.spent.get_or_insert([0; 4]);
         t[0] += input;
         t[1] += output;
         t[2] += cache_read;
+    }
+}
+
+/// Claude Code's own count of a turn, set against the rows of its replies. What they miss
+/// gets a row of its own, marked `extra`: the text of a reply that was stopped, searches the
+/// CLI ran by itself, the helper models it used for them.
+pub async fn settle(turn: HashMap<String, Tokens>, replies: Vec<Facts>) {
+    // A row is written once its reply is through to the client.
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if replies.iter().all(|r| super::lock(&r.0).row.is_some()) {
+            break;
+        }
+    }
+    let rows: Vec<(u64, String, Tokens)> = replies.iter().filter_map(|r| super::lock(&r.0).row.clone()).collect();
+    let at = rows.iter().map(|r| r.0).min().unwrap_or_else(now_ms);
+    for (model, [input, output, cache_read, cache_write]) in missing(turn, &rows) {
+        log!("claude {model} also used in={} out={output}", input + cache_read + cache_write);
+        append(&json!({ "at": at, "provider": "claude", "model": model, "input": input, "output": output, "cacheRead": cache_read, "cacheWrite": cache_write, "ms": 0, "status": 200, "extra": true }));
+    }
+}
+
+fn missing(mut turn: HashMap<String, Tokens>, rows: &[(u64, String, Tokens)]) -> Vec<(String, Tokens)> {
+    for (_, model, counted) in rows {
+        // The model can have been asked for by another of its names: then it is the busiest.
+        let key = if turn.contains_key(model) { Some(model.clone()) } else { turn.iter().max_by_key(|(_, t)| t.iter().sum::<u64>()).map(|(k, _)| k.clone()) };
+        if let Some(t) = key.and_then(|k| turn.get_mut(&k)) {
+            t.iter_mut().zip(counted).for_each(|(t, c)| *t = t.saturating_sub(*c));
+        }
+    }
+    let mut left: Vec<_> = turn.into_iter().filter(|(_, t)| t.iter().any(|n| *n > 0)).collect();
+    left.sort();
+    left
+}
+
+fn append(row: &Value) {
+    let mut open = std::fs::OpenOptions::new();
+    open.append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    if let Err(e) = open.open(crate::core::usage_file()).and_then(|mut f| f.write_all(format!("{row}\n").as_bytes())) {
+        log!("usage not recorded: {e}");
     }
 }
 
@@ -90,10 +144,10 @@ impl Meter {
     }
 
     fn row(&self, ms: u64) -> (String, Value) {
-        let (real, spent) = super::lock(&self.facts.0).clone();
-        let model = split_1m(real.as_deref().or(self.answered.as_deref()).filter(|m| !m.is_empty()).unwrap_or(&self.model)).0;
+        let known = super::lock(&self.facts.0).clone();
+        let model = split_1m(known.model.as_deref().or(self.answered.as_deref()).filter(|m| !m.is_empty()).unwrap_or(&self.model)).0;
         let model = if model.is_empty() { "?" } else { model };
-        let [input, output, cache_read, cache_write] = spent.unwrap_or(self.tokens);
+        let [input, output, cache_read, cache_write] = known.spent.unwrap_or(self.tokens);
         let brief = self.error.as_ref().map(|e| e.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect::<String>());
         let what = match &brief {
             Some(b) => format!(" error: {b}"),
@@ -164,17 +218,12 @@ impl Drop for Meter {
         }
         let (line, row) = self.row(now_ms().saturating_sub(self.at));
         log!("{line}");
-        let mut open = std::fs::OpenOptions::new();
-        open.append(true).create(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        let n = |k: &str| row[k].as_u64().unwrap_or(0);
+        super::lock(&self.facts.0).row = Some((self.at, row["model"].as_str().unwrap_or("").into(), [n("input"), n("output"), n("cacheRead"), n("cacheWrite")]));
         if let Some(learn) = self.learn.take() {
             learn(self.status, self.error.as_deref());
         }
-        let file = crate::core::usage_file();
-        if let Err(e) = open.open(file).and_then(|mut f| f.write_all(format!("{row}\n").as_bytes())) {
-            log!("usage not recorded: {e}");
-        }
+        append(&row);
     }
 }
 
@@ -194,6 +243,16 @@ mod tests {
         assert_eq!(line, "claude claude-y 200 in=107 out=42 12ms");
         assert_eq!((row["input"].as_u64(), row["cacheRead"].as_u64(), row.get("error")), (Some(7), Some(100), None));
         std::mem::forget(m); // do not record a test
+    }
+
+    #[test]
+    fn finds_what_the_replies_missed() {
+        let turn = |l: &[(&str, Tokens)]| l.iter().map(|(m, t)| (m.to_string(), *t)).collect::<HashMap<_, _>>();
+        let row = |m: &str, t: Tokens| (0, m.to_string(), t);
+        assert_eq!(missing(turn(&[("a", [10, 180, 5, 0])]), &[row("a", [10, 4, 5, 0])]), [("a".into(), [0, 176, 0, 0])]);
+        assert!(missing(turn(&[("a", [3, 3, 3, 3])]), &[row("a", [1, 1, 1, 1]), row("a", [2, 2, 2, 2])]).is_empty());
+        assert_eq!(missing(turn(&[("a", [18, 192, 0, 0]), ("helper", [13, 6, 0, 0])]), &[row("a-old-name", [18, 192, 0, 0])]), [("helper".into(), [13, 6, 0, 0])]);
+        assert!(missing(turn(&[]), &[row("a", [1, 0, 0, 0])]).is_empty());
     }
 
     #[test]

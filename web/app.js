@@ -901,7 +901,7 @@ async function answeredBy(rows0) {
   if (!state.snap?.auto?.on) return null;
   for (let i = 0; i < 10; i++) {
     await pullUsage();
-    const row = act.rows.slice(rows0).findLast((r) => !r.next && r.status === 200);
+    const row = act.rows.slice(rows0).findLast((r) => !r.next && !r.extra && r.status === 200);
     if (row) return row.provider;
     await new Promise((r) => setTimeout(r, 60));
   }

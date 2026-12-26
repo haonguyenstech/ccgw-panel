@@ -37,8 +37,10 @@ async function fakeClaude() {
     event({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: t } });
     event({ type: 'content_block_stop', index: 0 });
   };
-  const close = (reason) => { event({ type: 'message_delta', delta: { stop_reason: reason, stop_sequence: null }, usage: { output_tokens: 5 } }); event({ type: 'message_stop' }); };
-  const result = (o = {}) => say({ type: 'result', subtype: 'success', is_error: false, result: '', ...o });
+  const spent = {}; // as Claude Code reports it: everything since the process began
+  const spend = (name, i, o) => { const s = (spent[name] ??= { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }); s.inputTokens += i; s.outputTokens += o; };
+  const close = (reason) => { spend(model, 10, 5); event({ type: 'message_delta', delta: { stop_reason: reason, stop_sequence: null }, usage: { output_tokens: 5 } }); event({ type: 'message_stop' }); };
+  const result = (o = {}) => say({ type: 'result', subtype: 'success', is_error: false, result: '', modelUsage: spent, ...o });
   const reply = (t) => { open(); text(t); close('end_turn'); result(); };
 
   async function turn(content) {
@@ -50,6 +52,7 @@ async function fakeClaude() {
     if (ask === 'error result') return result({ subtype: 'error_during_execution', is_error: true, errors: ['API Error: 529 overloaded'] });
     if (ask === '/compact') return result({ result: 'Nothing to compact' });
     if (ask === 'late result') { open(); text('early'); close('end_turn'); await sleep(400); return result(); }
+    if (ask === 'search') spend('claude-helper-1', 100, 7);
     if (ask === 'silent') { await new Promise((r) => (stopped = r)); return result({ subtype: 'error_during_execution', is_error: true }); }
     if (ask === 'slow') {
       open();
@@ -57,6 +60,7 @@ async function fakeClaude() {
       let stop = false;
       stopped = () => (stop = true);
       for (let i = 0; !stop && i < 200; i++) { event({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `${i} ` } }); await sleep(20); }
+      spend(model, 10, 50);
       return result({ subtype: 'error_during_execution', is_error: true });
     }
     if (ask.startsWith('tools ')) {
@@ -336,6 +340,32 @@ async function tests() {
     },
   };
   Object.assign(suites, {
+    async counting() {
+      const g = await gateway();
+      const sum = (rows) => rows.reduce((s, r) => [s[0] + r.input, s[1] + r.output], [0, 0]).join();
+      const a = await g.ask('hi'), b = await g.ask([user('hi'), assistant(a.text), user('more')]);
+      const c = await g.ask('tools t1', { body: { tools: [tool('look')] } });
+      await g.ask([user('tools t1'), assistant(c.content), results('t1')], { body: { tools: [tool('look')] } });
+      await sleep(700);
+      check('usage: what the replies told is not counted twice', b.status === 200 && g.usage().length === 4 && !g.usage().some((r) => r.extra), g.usage());
+      await cutOff(g, [user('slow')]);
+      await sleep(900);
+      let x = g.usage().slice(4);
+      check('usage: a stopped reply counts in full', x.length === 2 && x[0].status === 499 && x[1].extra && x[1].at === x[0].at && sum(x) === '10,50', x);
+      await g.ask([user('slow'), assistant('0'), user('late result')]);
+      await g.ask([user('slow'), assistant('0'), user('late result'), assistant('early'), user('quick')]);
+      await sleep(900);
+      x = g.usage().slice(6);
+      check('usage: nor when a result comes late', x.length === 2 && !x.some((r) => r.extra), x);
+      const held = (await g.health()).sessions;
+      await g.ask([user('search')], { body: { tools: [{ type: 'web_search_1', name: 'web_search' }] } });
+      await sleep(900);
+      x = g.usage().slice(8);
+      check('usage: helper models have their own row', x.length === 2 && x[1].model === 'claude-helper-1' && x[1].extra && sum(x) === '110,12', x);
+      check('and a single request leaves no process', (await g.health()).sessions === held && !g.log().includes('panicked'), [held, await g.health(), g.log()]);
+      await g.stop();
+    },
+
     async anthropic() {
       let mode = 'ok';
       const up = await apis({ anthropic: (r) => r.url === '/v1/models?limit=2' ? [200, { data: [{ id: 'm' }] }] : r.url.endsWith('count_tokens') ? [200, { input_tokens: 7 }]
@@ -405,7 +435,8 @@ async function tests() {
       const h = await g.post('/v1/messages', { model: 'claude-opus-5-5', stream: true, messages: [user('hang')] }, { signal: ac.signal });
       await h.body.getReader().read();
       ac.abort();
-      await sleep(300);
+      for (let i = 0; i < 80 && up.seen.at(-1) !== 'closed'; i++) await sleep(25);
+      await sleep(50);
       check('OpenAI: a stop ends the request there too', up.seen.at(-1) === 'closed', up.seen.at(-1));
       const u = g.usage();
       check('OpenAI: usage names the real model and splits the cache', u[0].model === 'gpt-mini' && u[0].input === 12 && u[1].input === 30 && u[1].cacheRead === 20 && u.at(-1).status === 499, u);

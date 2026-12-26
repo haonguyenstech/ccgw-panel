@@ -315,7 +315,7 @@ impl Gateway {
 
     // ------------------------------------------------------------ /v1/messages
 
-    async fn turn(self: &Arc<Self>, req: Value, model: String, out: OutTx) {
+    async fn turn(self: &Arc<Self>, req: Value, model: String, out: OutTx, facts: Facts) {
         let invalid = |m: &str| drop(out.send(Out::Json(400, error_body("invalid_request_error", m))));
         let messages = normalize(req["messages"].as_array().map_or(&[], Vec::as_slice));
         let Some(last) = messages.last().filter(|m| m["role"] == "user") else {
@@ -389,7 +389,7 @@ impl Gateway {
         }
 
         let turn = self.next.fetch_add(1, Ordering::Relaxed);
-        let sink = Sink::new(out.clone(), turn, &req, messages.clone(), one_shot);
+        let sink = Sink::new(out.clone(), facts, turn, &req, messages.clone(), one_shot);
         if resume {
             // Text sent along with tool results is the next prompt. Folded reminders are
             // not: pushing them would read as an empty extra turn of the user's.
@@ -416,6 +416,9 @@ impl Gateway {
         }
         out.closed().await; // answered, or the client left
         session.client_gone(self, turn);
+        if one_shot {
+            session.close_soon(self).await;
+        }
         self.evict(); // a burst may have left more than the limit
     }
 
@@ -450,7 +453,7 @@ impl Gateway {
     /// One source's answer, with the settings of the moment.
     async fn ask(self: &Arc<Self>, source: &str, req: &Value, raw: &str, query: &str, headers: &HeaderMap, facts: Facts) -> Response {
         match source {
-            "claude" => self.ask_claude(req.clone(), headers).await,
+            "claude" => self.ask_claude(req.clone(), headers, facts).await,
             "codex" => {
                 let (gw, req) = (self.clone(), req.clone());
                 Self::respond(move |out| codex::turn(gw, req, out, facts)).await
@@ -564,7 +567,7 @@ impl Gateway {
         server.evict(self.set.max_sessions, self.set.ttl);
     }
 
-    async fn ask_claude(self: &Arc<Self>, req: Value, headers: &HeaderMap) -> Response {
+    async fn ask_claude(self: &Arc<Self>, req: Value, headers: &HeaderMap, facts: Facts) -> Response {
         if self.credential.is_some() {
             let gw = self.clone();
             let problem = tokio::task::spawn_blocking(move || gw.credential.as_ref()?.problem()).await.ok().flatten();
@@ -576,7 +579,7 @@ impl Gateway {
         let beta = headers.get("anthropic-beta").and_then(|v| v.to_str().ok()).unwrap_or("");
         let model = models::cli_model(req["model"].as_str().unwrap_or(""), beta, self.set.expose_1m);
         let gw = self.clone();
-        Self::respond(move |out| async move { gw.turn(req, model, out).await }).await
+        Self::respond(move |out| async move { gw.turn(req, model, out, facts).await }).await
     }
 
     // ------------------------------------------------------------ http

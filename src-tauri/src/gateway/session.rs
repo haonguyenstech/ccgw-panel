@@ -6,7 +6,8 @@
 //! reply to Desktop ends with `tool_use`, and the next request's `tool_result` is it.
 
 use super::conversation::*;
-use super::{log, Gateway};
+use super::usage::{self, Facts};
+use super::{log, models::split_1m, Gateway};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
@@ -41,6 +42,7 @@ const USAGE: [&str; 4] = ["input_tokens", "output_tokens", "cache_creation_input
 /// are hidden. The reply ends at end_turn or at the first call of a client tool.
 pub struct Sink {
     out: OutTx,
+    facts: Facts,
     turn: u64,
     stream: bool,
     model: String,
@@ -63,9 +65,10 @@ pub struct Sink {
 }
 
 impl Sink {
-    pub fn new(out: OutTx, turn: u64, req: &Value, messages: Vec<Value>, one_shot: bool) -> Self {
+    pub fn new(out: OutTx, facts: Facts, turn: u64, req: &Value, messages: Vec<Value>, one_shot: bool) -> Self {
         Sink {
             out,
+            facts,
             turn,
             stream: req["stream"] == true,
             model: req["model"].as_str().unwrap_or("").into(),
@@ -264,6 +267,11 @@ struct Inner {
     /// Results still owed after an interrupt; busy until they are in.
     owed: u8,
     stopped_turn: u64,
+    /// Its one reply is out; it only stays until Claude Code has said what that used.
+    closing: bool,
+    /// Replies since the last result, and the process's token counts as of then.
+    replies: Vec<Facts>,
+    counts: HashMap<String, usage::Tokens>,
 }
 
 pub struct Session {
@@ -532,6 +540,7 @@ impl Session {
             return sink.fail("Claude Code session ended");
         }
         sink.stale_result = i.awaiting_result;
+        i.replies.push(sink.facts.clone());
         i.sink = Some(sink);
         Self::write(&i, json!({ "type": "user", "message": { "role": "user", "content": content }, "parent_tool_use_id": null }));
     }
@@ -543,6 +552,7 @@ impl Session {
         if i.dead {
             return sink.fail("Claude Code session ended");
         }
+        i.replies.push(sink.facts.clone());
         i.sink = Some(sink);
         for b in tool_results {
             let id = b["tool_use_id"].as_str().unwrap_or("");
@@ -645,7 +655,28 @@ impl Session {
         Self::answer(i, request, json!({ "result": result, "jsonrpc": "2.0", "id": id }));
     }
 
+    /// Claude Code counts per process, all turns together: this turn is what was added.
+    fn count(&self, i: &mut Inner, m: &Value) {
+        // The next turn can have begun already; its reply is not part of this result.
+        let begun = i.sink.as_ref().is_some_and(|s| s.stale_result) as usize;
+        let replies: Vec<Facts> = i.replies.drain(..i.replies.len().saturating_sub(begun)).collect();
+        let Some(models) = m["modelUsage"].as_object() else { return };
+        let mut turn = HashMap::new();
+        for (name, u) in models {
+            let now = ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"].map(|k| u[k].as_u64().unwrap_or(0));
+            let before = i.counts.insert(name.clone(), now).unwrap_or_default();
+            let sum: &mut usage::Tokens = turn.entry(split_1m(name).0.to_string()).or_default();
+            (0..4).for_each(|k| sum[k] += now[k].saturating_sub(before[k]));
+        }
+        tokio::spawn(usage::settle(turn, replies));
+    }
+
     fn on_result(&self, i: &mut Inner, m: &Value) -> bool {
+        self.count(i, m);
+        self.take_result(i, m) || i.closing
+    }
+
+    fn take_result(&self, i: &mut Inner, m: &Value) -> bool {
         i.awaiting_result = false;
         if i.owed > 0 {
             i.owed -= 1;
@@ -683,11 +714,12 @@ impl Session {
         self.finish(i)
     }
 
-    /// Ends the current reply; true when the process is to be closed.
+    /// Ends the current reply.
     fn finish(&self, i: &mut Inner) -> bool {
         let Some(mut sink) = i.sink.take() else { return false };
         let content = sink.complete();
-        i.busy = false;
+        i.busy = sink.one_shot; // nothing else is to go to it
+        i.closing = sink.one_shot;
         i.last_used = Some(Instant::now());
         if sink.stopped_for_tool() {
             i.handed.extend(std::mem::take(&mut sink.bridged));
@@ -698,7 +730,7 @@ impl Session {
         seen.push(json!({ "role": "assistant", "content": content }));
         i.fp = fingerprint(&seen);
         i.fp_len = seen.len();
-        sink.one_shot
+        false
     }
 
     fn fail(&self, i: &mut Inner, message: &str) -> bool {
@@ -720,10 +752,7 @@ impl Session {
         }
         let sink = i.sink.take().expect("just checked");
         log!("s{} client disconnected, interrupting", self.id);
-        if sink.one_shot {
-            drop(i);
-            return self.close(gw);
-        }
+        i.closing = sink.one_shot;
         let calls: Vec<Waiting> = i.waiting.drain().map(|(_, w)| w).collect();
         for w in calls {
             Self::answer_call(&i, w, json!({ "content": [{ "type": "text", "text": "cancelled" }], "isError": true }));
@@ -764,6 +793,17 @@ impl Session {
         gw.forget(self.id);
     }
 
+    /// The process of a single request ends by itself with its result; this is for when none comes.
+    pub async fn close_soon(&self, gw: &Gateway) {
+        for _ in 0..60 {
+            if self.is_dead() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        self.close(gw);
+    }
+
     pub fn close(&self, gw: &Gateway) {
         self.finish_off(gw, "Claude Code session ended");
         self.end.notify_one();
@@ -794,7 +834,7 @@ mod tests {
 
     fn sink(stream: bool) -> (Sink, mpsc::UnboundedReceiver<Out>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Sink::new(tx, 1, &json!({ "stream": stream, "model": "claude-x[1m]" }), vec![], false), rx)
+        (Sink::new(tx, Facts::default(), 1, &json!({ "stream": stream, "model": "claude-x[1m]" }), vec![], false), rx)
     }
     fn start(input: u64) -> Value {
         json!({ "type": "message_start", "message": { "id": "m1", "model": "claude-x", "usage": { "input_tokens": input, "output_tokens": 1 } } })

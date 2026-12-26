@@ -29,7 +29,10 @@ function short(n) {
   return format(Intl.NumberFormat, { maximumFractionDigits: 1 }).format(n / by) + unit;
 }
 const tokensIn = (r) => r.input + r.cacheRead + r.cacheWrite;
-const tokensAll = (r) => tokensIn(r) + r.output;
+/** What a request added. Each step sends the whole conversation again, nearly all of it read
+    back from the cache at a tenth of the price: counted in, it would drown everything else. */
+const tokensNew = (r) => r.input + r.cacheWrite + r.output;
+// A row marked extra belongs to a request that has its own: tokens its reply did not tell of.
 const isFailed = (r) => r.status >= 400 && r.status !== 499;
 const midnight = (ms = Date.now()) => new Date(ms).setHours(0, 0, 0, 0);
 
@@ -62,7 +65,7 @@ async function refreshActivity() {
 function renderToday() {
   const from = midnight();
   let sum = 0;
-  for (let i = act.rows.length - 1; i >= 0 && act.rows[i].at >= from - 3_600_000; i--) if (act.rows[i].at >= from) sum += tokensAll(act.rows[i]);
+  for (let i = act.rows.length - 1; i >= 0 && act.rows[i].at >= from - 3_600_000; i--) if (act.rows[i].at >= from) sum += tokensNew(act.rows[i]);
   $('#stToday').textContent = short(sum);
   $('#stToday').title = num(sum);
 }
@@ -94,12 +97,12 @@ function addUp(rows, key) {
     let s = sums.get(id);
     if (!s) sums.set(id, s = { id, provider: r.provider, requests: 0, failed: 0, moved: 0, input: 0, cached: 0, output: 0, total: 0 });
     if (r.next) { s.moved++; continue; } // the source that took over has its own row
-    s.requests++;
+    if (!r.extra) s.requests++;
     if (isFailed(r)) s.failed++;
-    s.input += tokensIn(r);
+    s.input += r.input + r.cacheWrite;
     s.cached += r.cacheRead;
     s.output += r.output;
-    s.total += tokensAll(r);
+    s.total += tokensNew(r);
   }
   return [...sums.values()].sort((a, b) => b.total - a.total || b.requests - a.requests);
 }
@@ -129,7 +132,8 @@ function renderUsage() {
   $('#uTotal').textContent = short(all.total);
   $('#uTotal').title = num(all.total);
   $('#uIn').textContent = short(all.input);
-  $('#uInNote').textContent = all.cached ? L`${Math.round((all.cached / all.input) * 100)}% lấy từ cache` : L`không dùng cache`;
+  $('#uInNote').textContent = all.cached ? L`thêm ${short(all.cached)} đọc lại từ cache` : L`không dùng cache`;
+  $('#uInNote').title = num(all.cached);
   $('#uOut').textContent = short(all.output);
   $('#uOutNote').textContent = L`${num(Math.round(all.output / (all.requests || 1)))} mỗi yêu cầu`;
   $('#uReq').textContent = num(all.requests);
@@ -142,7 +146,7 @@ function renderUsage() {
   let at = 0;
   for (const r of [...rows].sort((a, b) => a.at - b.at)) {
     while (at + 1 < bars.length && r.at >= buckets.starts[at + 1]) at++;
-    bars[at][r.provider] = (bars[at][r.provider] || 0) + tokensAll(r);
+    bars[at][r.provider] = (bars[at][r.provider] || 0) + tokensNew(r);
   }
   const sources = addUp(rows, (r) => r.provider);
   const order = [...SRC, ...sources.map((x) => x.id).filter((id) => !SRC.includes(id))].filter((id) => sources.some((x) => x.id === id));
@@ -154,7 +158,7 @@ function renderUsage() {
   $('#uTable').innerHTML = `<table class="grid"><thead><tr><th>${act.range === 'today' ? L`Giờ` : L`Ngày`}</th>${order.map((id) => `<th>${esc(sourceName(id))}</th>`).join('')}<th>${L`Tổng`}</th></tr></thead><tbody>${
     bars.map((b, i) => [b, i]).filter(([b]) => Object.keys(b).length).reverse().map(([b, i]) => `<tr><td>${esc(buckets.full(buckets.starts[i]))}</td>${order.map((id) => `<td>${num(b[id] || 0)}</td>`).join('')}<td>${num(Object.values(b).reduce((x, y) => x + y, 0))}</td></tr>`).join('')}</tbody></table>`;
 
-  const table = (list, name) => `<table class="grid sums"><thead><tr><th>${name}</th><th>${L`Yêu cầu`}</th><th>${L`Vào`}</th><th>${L`Từ cache`}</th><th>${L`Ra`}</th><th class="share">${L`Tỉ lệ`}</th></tr></thead><tbody>${list.map((x) => {
+  const table = (list, name) => `<table class="grid sums"><thead><tr><th>${name}</th><th>${L`Yêu cầu`}</th><th>${L`Vào`}</th><th title="${esc(L`Phần hội thoại cũ gửi lại ở mỗi bước, giá khoảng 1/10. Không tính vào tổng.`)}">${L`Đọc từ cache`}</th><th>${L`Ra`}</th><th class="share">${L`Tỉ lệ`}</th></tr></thead><tbody>${list.map((x) => {
     const pct = all.total ? (x.total / all.total) * 100 : 0;
     return `<tr><td>${swatch(x.provider)}<span title="${esc(x.label)}">${esc(x.label)}</span></td><td>${num(x.requests)}${x.failed ? `<small class="bad"> ${L`${num(x.failed)} lỗi`}</small>` : ''}${x.moved ? `<small title="${esc(L`${num(x.moved)} lần lỗi, nguồn khác đã trả lời thay`)}"> +${num(x.moved)}↷</small>` : ''}</td><td title="${num(x.input)}">${short(x.input)}</td><td title="${num(x.cached)}">${short(x.cached)}</td><td title="${num(x.output)}">${short(x.output)}</td>
       <td class="share"><span class="meter" data-src="${esc(x.provider)}"><i style="width:${pct}%"></i></span><b>${pct > 0 && pct < 1 ? '<1' : Math.round(pct)}%</b></td></tr>`;
@@ -235,7 +239,7 @@ function renderRequests(more = false) {
   // In the order they finished: that is when their row appears.
   const shown = [];
   let i = act.rows.length;
-  while (i > 0 && shown.length < act.shown) { const r = act.rows[--i]; if ((act.only !== 'bad' || isFailed(r)) && (!q || haystack(r).includes(q))) shown.push(r); }
+  while (i > 0 && shown.length < act.shown) { const r = act.rows[--i]; if (!r.extra && (act.only !== 'bad' || isFailed(r)) && (!q || haystack(r).includes(q))) shown.push(r); }
   const today = midnight(), yesterday = midnight(today - 1);
   let day = '', html = '';
   for (const r of shown) {
