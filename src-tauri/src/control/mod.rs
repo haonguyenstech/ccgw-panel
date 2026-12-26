@@ -193,6 +193,20 @@ fn last_lines(n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
+/// On Windows a new process also gets the handles we were given ourselves. The gateway
+/// holding on to our output would keep whoever reads it waiting for as long as it runs.
+fn keep_output_to_ourselves() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+        use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: a handle of our own, or none, which the call refuses.
+            unsafe { SetHandleInformation(GetStdHandle(which), HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
+}
+
 /// `soft`: a source that is not ready is a warning. Desktop can open before anyone signs
 /// in; its replies need it.
 pub fn start(soft: bool) -> Res {
@@ -223,6 +237,7 @@ pub fn start(soft: bool) -> Res {
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000 | 0x0000_0200); // no window, own group
+    keep_output_to_ourselves();
     let mut child = cmd.spawn().map_err(|e| t(format!("Không chạy được gateway: {e}"), format!("Could not run the gateway: {e}")))?;
     let _ = std::fs::write(pid_file(), child.id().to_string());
     let mut up = false;

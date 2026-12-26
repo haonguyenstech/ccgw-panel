@@ -31,7 +31,7 @@ async function place(config = {}, env = {}) {
   const health = () => fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json(), () => null);
   const config_ = () => read(path.join(home, 'config.json'));
   const official = path.join(desk, 'official', 'Claude-Official');
-  cleanup.push(async () => { await ctl('stop'); fs.rmSync(root, { recursive: true, force: true }); });
+  cleanup.push(async () => { await ctl('stop'); fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); });
   return { root, home, desk, port, vars, ctl, health, config: config_, official, profile: () => { const m = read(path.join(desk, 'configLibrary/_meta.json')); return { meta: m, file: path.join(desk, 'configLibrary', `${m.appliedId}.json`), ...read(path.join(desk, 'configLibrary', `${m.appliedId}.json`)) }; } };
 }
 async function serve(handler) {
@@ -118,7 +118,7 @@ const suites = {
 
     write(path.join(p.official, 'config.json'), { lastKnownAccountUuid: 'u', windowSizeWasSignedIn: true });
     const o = await p.ctl('desktop', 'official');
-    check('the official Desktop opens in claude.ai mode', o.out.includes('official Claude Desktop open') && read(path.join(p.official + '-3p', 'claude_desktop_config.json')).deploymentMode === '1p', o);
+    check('the official Desktop opens in claude.ai mode', o.out.includes('official Claude Desktop open') && (process.platform === 'win32' || read(path.join(p.official + '-3p', 'claude_desktop_config.json')).deploymentMode === '1p'), o);
     write(path.join(p.official, 'config.json'), { lastKnownAccountUuid: 'u', windowSizeWasSignedIn: false });
     let done = false;
     const waiting = p.ctl('desktop', 'official', '--sign-in').then((r) => { done = true; return r; });

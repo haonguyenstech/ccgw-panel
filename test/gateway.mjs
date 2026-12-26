@@ -139,6 +139,7 @@ async function tests() {
   const check = (name, ok, extra = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `  ${typeof extra === 'string' ? extra : JSON.stringify(extra)}`}`); if (!ok) failed++; };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
+  const WIN = process.platform === 'win32'; // no signals there: the gateway is asked to end over HTTP
   const homes = [], running = [];
 
   async function gateway(config = {}, env = {}) {
@@ -172,7 +173,7 @@ async function tests() {
     const notes = () => fs.readFileSync(path.join(home, 'claude.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     const asked = () => notes().filter((n) => n.prompt !== undefined); // spares start at any time
     const alive = () => [...new Set(notes().map((n) => n.pid))].filter((pid) => { try { process.kill(pid, 0); return true; } catch { return false; } });
-    const stop = async () => { if (child.exitCode === null) { child.kill(); await Promise.race([exited, sleep(5000)]); child.kill('SIGKILL'); } };
+    const stop = async () => { if (child.exitCode === null) { if (WIN) await post('/admin/shutdown', {}).catch(() => {}); else child.kill(); await Promise.race([exited, sleep(5000)]); child.kill('SIGKILL'); } };
     return { home, port, base, child, exited, health, post, ask, notes, asked, alive, stop, log: () => log, usage: () => fs.readFileSync(path.join(home, 'usage.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) };
   }
   // One server in place of every AI company; `answers` maps "provider/path" to a handler.
@@ -239,7 +240,7 @@ async function tests() {
       check('usage has a row per request', u.length === 8 && u[0].status === 400 && u[1].input === 10 && u[1].output === 5 && u[1].model === 'claude-opus-9', u);
       await g.stop();
       await sleep(300);
-      check('SIGTERM ends it and every Claude Code', g.child.signalCode === null && g.alive().length === 0, { signal: g.child.signalCode, alive: g.alive() });
+      check(`${WIN ? 'a request to end' : 'SIGTERM'} ends it and every Claude Code`, g.child.signalCode === null && g.alive().length === 0, { signal: g.child.signalCode, alive: g.alive() });
     },
 
     async tools() {
@@ -470,6 +471,7 @@ async function tests() {
       const u = g.usage();
       check('Codex: usage is what Codex counted', u[0].input === 6 && u[0].cacheRead === 4 && u[0].output === 5 && u[2].output === 5 && u[2].input === 42, u.slice(0, 3));
       await g.stop();
+      await sleep(300);
       const gone = [...new Set(codex().map((n) => n.pid))].filter((pid) => { try { process.kill(pid, 0); return true; } catch { return false; } });
       check('Codex: ends with the gateway', gone.length === 0, gone);
     },
@@ -509,7 +511,7 @@ async function tests() {
   });
   await Promise.all(Object.entries(suites).map(([name, run]) => run().catch((e) => check(`${name} ran through`, false, `${e.stack}\n${running.map((c) => `--- pid ${c.pid}, exit ${c.exitCode}\n${c.log?.() ?? ''}`).join('')}`))));
   for (const c of running) if (c.exitCode === null && !c.signalCode) c.kill('SIGKILL'); // a suite that broke off
-  for (const h of homes) fs.rmSync(h, { recursive: true, force: true });
+  for (const h of homes) fs.rmSync(h, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   console.log(failed ? `\n${failed} FAILED` : '\nALL PASSED');
   process.exit(failed ? 1 : 0);
 }
